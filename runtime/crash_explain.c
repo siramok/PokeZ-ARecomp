@@ -15,6 +15,7 @@
 const char *codemods_at(uint64_t pc);  // runtime/codemods.c
 static char g_line[512];   // the first fatal line (FATAL message / "signal 11 accessing 0x10")
 static uint64_t g_pc;      // a crash's host pc (0: a FATAL)
+static bool g_no_mem;      // no memory was left when it stopped: whatever failed then, that is why
 bool rt_game_data_bad;
 bool rt_game_huge_alloc;
 bool rt_romfs_foreign;
@@ -30,11 +31,11 @@ void rt_fatal_msg(const char *fmt, ...) {
     vsnprintf(b, sizeof b, fmt, ap);
     va_end(ap);
     fprintf(stderr, "FATAL: %s", b);
-    if (!g_line[0]) snprintf(g_line, sizeof g_line, "%s", b);
+    if (!g_line[0]) g_no_mem = plat_mem_out(), snprintf(g_line, sizeof g_line, "%s", b);
 }
 
 void rt_crash_fault(const char *what, uint64_t fa, uint64_t pc) {
-    if (!g_line[0]) snprintf(g_line, sizeof g_line, "%s accessing %#llx", what, (unsigned long long)fa);
+    if (!g_line[0]) g_no_mem = plat_mem_out(), snprintf(g_line, sizeof g_line, "%s accessing %#llx", what, (unsigned long long)fa);
     if (!g_pc) g_pc = pc;
 }
 
@@ -160,6 +161,11 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
                                                                          // unwind; runtime/hle/warp.c rt_cxa_throw)
         snprintf(head, sizeof head, "The game ran into an error it couldn't recover from");
         snprintf(what, sizeof what, "This is a bug in %s, not a problem with your game files or PC. %s", app, report);
+    } else if (g_no_mem) {  // (before what crashed: the driver, our own code, whichever thread asked for memory first)
+        snprintf(head, sizeof head, "Out of memory");
+        snprintf(what, sizeof what, "Your PC had no memory left for the game. Close other programs and try again. If it "
+                 "keeps happening, make sure that the drive Windows is on has about 20 GB free and that Windows' virtual "
+                 "memory (the page file) is on, with its size left to Windows.");
     } else if (rt_gpu_bad_code < 0) {
         snprintf(head, sizeof head, "The graphics driver's shader compiler crashed");
         snprintf(what, sizeof what, "It crashed on one of the game's shaders. %s now knows which one and will skip it, so one "
