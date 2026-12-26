@@ -9243,6 +9243,7 @@ static bool fsr2_copy(Prog *pr);
 static uint64_t wide_frame = ~0ull, scene_frame = ~0ull;
 static bool water_is_surface(Prog *pr);
 static void water_before(Prog *pr);
+static void caustics_before(Prog *pr, CmdRec *r, bool indexed);
 static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_tp_ = SDL_GetTicksNS();
     if (!st.program) { SKIP(SK_NO_PROGRAM); return; }
@@ -9391,7 +9392,7 @@ static void draw_(CmdRec *r, bool indexed) {
     bool lit_ours = false;  // (the lighting has something of ours to read)
     if (lighting) gtao_before_lighting(pr), contact_before_lighting(pr), lit_ours = lit_inputs(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
     Prog *const sun = lighting ? NULL : sun_draw(pr);  // (soft shadows: the sun shadow mask's own program with them)
-    if (water_is_surface(pr)) water_before(pr);  // (the depth and the lit image before the water: water_apply)
+    if (water_is_surface(pr)) water_before(pr), caustics_before(pr, r, indexed);  // (the depth and the lit image before the water: water_apply)
     if (xfb_on && xm_draw) xm_follow(pr->vi, indexed ? r->x[3] : 0, r->x[2] * 4);
     begin_pass();
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
@@ -11429,7 +11430,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
                                                     .dstColorBlendFactor = VK_BLEND_FACTOR_ONE, .colorBlendOp = VK_BLEND_OP_ADD,
                                                     .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
                                                     .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = 0xF};
-    else if (kind == 6)  // (colour = src + dst x src1, dual-source; alpha kept: the water's depth, caustics and reflections)
+    else if (kind == 6)  // (colour = src + dst x src1, dual-source; alpha kept: the water's depth and reflections)
         cba = (VkPipelineColorBlendAttachmentState){.blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
                                                     .dstColorBlendFactor = VK_BLEND_FACTOR_SRC1_COLOR, .colorBlendOp = VK_BLEND_OP_ADD,
                                                     .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
@@ -12319,6 +12320,9 @@ static bool gtao_on(void) { return gtao_level() > 0; }
 static struct { VkImageView albedo, normals; } ssgi;
 static VkImageView water_probe;  // (gtao_before_lighting: the lighting's reflection cube, for water_apply_pending)
 static NvnTexture *water_probe_tex;
+// What the lighting knows of the sun, for the water's caustics (caustics_before): its shadow as the game drew it, at half
+// the picture's size, the G-buffer's normals, the direction to the sun, how bright it is
+static struct { VkImageView mask, normals; NvnTexture *tex[2]; float to[3], light; uint64_t frame; } caus;  // (tex: normals, mask)
 static int ssgi_level(void) {  // (F1 > Indirect light; LARECOMP_SSGI=<0-3> overrides it)
     static int env = -2;  // (read once: asked on every draw)
     if (env == -2) { const char *e = getenv("LARECOMP_SSGI"); env = e ? atoi(e) : -1; }
@@ -12374,6 +12378,32 @@ static void lighting_region(const NvnTexEntry *de, uint32_t *cw, uint32_t *ch) {
     }
     *cw = db->width, *ch = db->height;
     if (region) gtao_content(db, cw, ch);
+}
+
+// The sun for the water's caustics (caus): constant buffer 1 of the lighting ("cb4"), row 0 the direction its light travels,
+// rows 1-6 its colours (one a kind of material). Row 1 is the one that goes down with the sun (3.5 at noon, 1.6 in the
+// morning, 0.4 all night; the others stay bright under the moon). The shadow mask: the lighting's R8 texture of half the
+// depth's size
+static bool caustics_on(void);
+static void caustics_light(Prog *pr, NvnTexEntry *de) {
+    extern uint64_t renderer_exec_frame(void);
+    memset(&caus, 0, sizeof caus);
+    const Range *sun = &st.ubuf[1][1];
+    if (!caustics_on() || !sun->addr || sun->size < 7 * 16) return;
+    const float *l = (const float *)(uintptr_t)sun->addr, len = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+    if (!(len > 0.1f && len < 10) || !(l[1] < 0)) return;  // (no sun, or one below the horizon)
+    for (int c = 0; c < 3; c++) caus.to[c] = -l[c] / len;
+    caus.light = 0.299f * l[4] + 0.587f * l[5] + 0.114f * l[6];
+    for (int i = 2; i < pr->fi->ntex; i++) {
+        NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
+        if (!e || !e->tex->backend || pr->fi->tex[i].type != TEXTYPE_2D) continue;
+        const NvnTexture *t = e->tex;
+        if (!caus.normals && t->format == 0x25 && t->width == de->tex->width && t->height == de->tex->height)
+            caus.normals = vk_view(e->tex, &e->view, e->has_view, false, TEXTYPE_2D), caus.tex[0] = e->tex;
+        if (!caus.mask && t->format == 0x01 && ((TexBackend *)t->backend)->scalable && t->width * 2 == de->tex->width && t->height * 2 == de->tex->height)
+            caus.mask = vk_view(e->tex, &e->view, e->has_view, false, TEXTYPE_2D), caus.tex[1] = e->tex;
+    }
+    caus.frame = renderer_exec_frame() + 1;
 }
 
 // Before the frame's first lighting draw (outside any pass): GTAO and its filter into post images 6 / 7.
@@ -12448,6 +12478,7 @@ static void gtao_before_lighting(Prog *pr) {
                 if (v) water_probe = v, water_probe_tex = e->tex, best = e->tex->width;
             }
         }
+        caustics_light(pr, de);
     }
     if (!gtao_on()) {
         gtao.ao = VK_NULL_HANDLE;
@@ -13264,9 +13295,10 @@ static void contact_before_lighting(Prog *pr) {
 // game moves on to another target (begin_pass), wherever the depth changed is the water's surface, and
 // water_ssr.frag blends what it mirrors onto it (water_apply). F1 > Water reflections; LARECOMP_WATER=0 / 1 overrides
 // it, _STRENGTH (1), _DEBUG=1 (the reflection alone). The same pass also darkens and tints the water by its depth (the
-// depth before it is the floor), lights its floor with caustics and gives it the stylized vivid look: F1 > Water depth /
-// Water caustics / Vivid water (LARECOMP_WATER_DEPTH / _CAUSTICS / _VIVID=0 / 1 override them). Those need dual-source
-// blending (the game's water x a per-channel transmittance, plus light): without it only the reflections.
+// depth before it is the floor) and gives it the stylized vivid look: F1 > Water depth / Vivid water (LARECOMP_WATER_DEPTH /
+// _VIVID=0 / 1 override them). Those need dual-source blending (the game's water x a per-channel transmittance, plus
+// light): without it only the reflections. F1 > Water caustics (LARECOMP_WATER_CAUSTICS) has a pass of its own, before
+// the water: caustics_before.
 static struct { bool pending; uint64_t frame; NvnTexture *target, *depth; TexBackend dsnap, csnap; } water;
 
 static int water_env(const char *name) {  // (-1: not set)
@@ -13278,7 +13310,7 @@ static bool water_reflect_on(void) {
     if (env == -2) env = water_env("LARECOMP_WATER");
     return env >= 0 ? env : g_settings.water_ssr;
 }
-static int water_extras(void) {  // bits: 1 depth, 2 caustics, 4 vivid (0 without dual-source blending)
+static int water_extras(void) {  // bits: 1 depth, 2 caustics, 4 vivid (1 and 4: only with dual-source blending)
     static int dual = -1, ed = -2, ec, ev;
     if (dual < 0) {
         VkPhysicalDeviceFeatures f;
@@ -13286,9 +13318,9 @@ static int water_extras(void) {  // bits: 1 depth, 2 caustics, 4 vivid (0 withou
         dual = f.dualSrcBlend != 0;
     }
     if (ed == -2) ed = water_env("LARECOMP_WATER_DEPTH"), ec = water_env("LARECOMP_WATER_CAUSTICS"), ev = water_env("LARECOMP_WATER_VIVID");
-    if (!dual) return 0;
-    return (ed >= 0 ? ed : g_settings.water_depth) | (ec >= 0 ? ec : g_settings.water_caustics) << 1 |
-           (ev >= 0 ? ev : g_settings.water_vivid) << 2;
+    int caustics = (ec >= 0 ? ec : g_settings.water_caustics) << 1;
+    if (!dual) return caustics;
+    return (ed >= 0 ? ed : g_settings.water_depth) | caustics | (ev >= 0 ? ev : g_settings.water_vivid) << 2;
 }
 static bool water_on(void) { return water_reflect_on() || water_extras(); }  // (the water pass runs)
 // How the reflections are found: 0 the screen search alone, 1 the picture mirrored in the water's plane (SSPR, below the
@@ -13331,6 +13363,7 @@ static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect) 
         d->samples = 1; d->aspect = s->aspect; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
         vk_image_init_layout(vk_cmd(), d->image, d->aspect);
     }
+    d->scalable = s->scalable, d->sx = s->sx, d->sy = s->sy, d->ax = s->ax, d->ay = s->ay;  // (the picture's part: gtao_content)
     VkImageCopy c = {.srcSubresource = {aspect, 0, 0, 1}, .dstSubresource = {aspect, 0, 0, 1}, .extent = {s->width, s->height, 1}};
     rec_CmdCopyImage(vk_cmd(), s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     return true;
@@ -13365,6 +13398,115 @@ static void water_sky_find(Prog *pr) {
     }
 }
 
+static bool caustics_on(void) { return (water_extras() & 2) != 0; }
+static float water_time(void);
+
+// The bounds of the surface a water draw draws, in the world: its positions (attribute 0) by the model matrix (vertex
+// constant buffer 10, rows 0-3). box: x and z from, x and z to; y: the lowest and the highest
+static bool water_bounds(CmdRec *r, bool indexed, float box[4], float y[2]) {
+    const Range *vb = &st.vbuf[0], *mr = &st.ubuf[0][7];
+    uint32_t stride = st.stream[0][0], n = (uint32_t)r->x[2];
+    if (!indexed || g_ind_gpu || !r->x[3] || !n || n > 1u << 18 || !vb->addr || !mr->addr || mr->size < 64 || stride < 12 ||
+        st.nattrib < 1 || (st.attrib[0] & 0xFF) != 0x22 || (st.attrib[0] >> 8 & 0x1F) != 0)
+        return false;
+    const float *m = (const float *)(uintptr_t)mr->addr;
+    // (kept for half a second: the surfaces of a place are the same ones every frame)
+    static struct { uint64_t ib, vb; uint32_t n; float m[16], box[4], y[2]; uint64_t until; } tab[16];
+    static int next;
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t f = renderer_exec_frame();
+    int k = 0;
+    while (k < 16 && !(tab[k].ib == r->x[3] && tab[k].vb == vb->addr && tab[k].n == n && !memcmp(tab[k].m, m, 64))) k++;
+    if (k == 16 || tab[k].until < f || tab[k].until > f + 30) {
+        if (k == 16) k = next++ & 15;
+        tab[k].ib = r->x[3], tab[k].vb = vb->addr, tab[k].n = n, tab[k].until = f + 30;
+        memcpy(tab[k].m, m, 64);
+        float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+        const void *ip = (const void *)(uintptr_t)r->x[3];
+        uint32_t it = (uint32_t)r->x[1], off = st.attrib[0] >> 13;
+        for (uint32_t i = 0; i < n; i++) {
+            int64_t v = it == 0 ? ((const uint8_t *)ip)[i] : it == 1 ? ((const uint16_t *)ip)[i] : ((const uint32_t *)ip)[i];
+            v += (int32_t)r->x[4];
+            if (v < 0 || (uint64_t)v * stride + off + 12 > vb->size) continue;  // (a restart index too)
+            const float *p = (const float *)(uintptr_t)(vb->addr + (uint64_t)v * stride + off);
+            for (int c = 0; c < 3; c++) {
+                float w = p[0] * m[c] + p[1] * m[4 + c] + p[2] * m[8 + c] + m[12 + c];
+                lo[c] = fminf(lo[c], w), hi[c] = fmaxf(hi[c], w);
+            }
+        }
+        tab[k].box[0] = lo[0], tab[k].box[1] = lo[2], tab[k].box[2] = hi[0], tab[k].box[3] = hi[2];
+        tab[k].y[0] = lo[1], tab[k].y[1] = hi[1];
+    }
+    memcpy(box, tab[k].box, 16), memcpy(y, tab[k].y, 8);
+    return y[0] <= y[1];
+}
+
+// F1 > Water caustics: the web of light that a moving surface throws on the floor below it (shaders.c caustics.frag). The game's water
+// shows its floor from a copy of the lit image, bent by its ripples and fading as it gets deep: the pattern is drawn into
+// that copy, before the water reads it. So it lies under the water and nowhere else, bends with the floor, and the water's
+// own look, reflections and foam go over it. Once a frame for each level of water (the surfaces of one level together).
+// LARECOMP_WATER_CAUSTICS=0 / 1 overrides the setting, _CAUSTIC_K (1) is the strength.
+static void caustics_before(Prog *pr, CmdRec *r, bool indexed) {
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t f = renderer_exec_frame();
+    static struct { float y, box[4]; uint64_t seen, done; } level[8];
+    if (!caustics_on() || !caus.mask || !caus.normals || caus.frame != f + 1 || water.frame != f + 1 || !water.dsnap.image) return;
+    float dusk = fminf((caus.light - 0.5f) / 0.7f, 1);  // (the last of the sun; none by moonlight)
+    if (!(dusk > 0)) return;
+    float box[4], y[2];
+    if (!water_bounds(r, indexed, box, y) || y[1] - y[0] > 0.25f) return;  // (not level: a fall)
+    int k = 0, old = 0;
+    while (k < 8 && !(level[k].seen + 60 > f && level[k].seen <= f && fabsf(level[k].y - y[1]) < 0.05f)) k++;
+    if (k == 8) {
+        for (int i = 1; i < 8; i++) if (level[i].seen < level[old].seen) old = i;
+        k = old, level[k].y = y[1], level[k].done = 0;
+        memcpy(level[k].box, box, sizeof box);
+    }
+    for (int i = 0; i < 4; i++) level[k].box[i] = i < 2 ? fminf(level[k].box[i], box[i]) : fmaxf(level[k].box[i], box[i]);
+    level[k].seen = f;
+    // (drawn already; the camera under water; so far off that the lines would be thinner than a pixel)
+    const float *cam = gtao.pc + 16, dx = fmaxf(fmaxf(level[k].box[0] - cam[0], cam[0] - level[k].box[2]), 0),
+                dz = fmaxf(fmaxf(level[k].box[1] - cam[2], cam[2] - level[k].box[3]), 0);
+    if (level[k].done == f + 1 || cam[1] < level[k].y + 0.02f || dx * dx + dz * dz > 100 * 100) return;
+    // the copy of the lit image this water reads
+    TexBackend *copy = NULL;
+    for (int i = 0; i < pr->fi->ntex; i++) {
+        NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
+        if (e && pr->fi->tex[i].type == TEXTYPE_2D && e->tex != gtao.target && e->tex->format == gtao.target->format &&
+            e->tex->backend && ((TexBackend *)e->tex->backend)->scalable)
+            copy = e->tex->backend;
+    }
+    static const VkComponentMapping id = {0};
+    VkImageView dpre = vk_image_view(&water.dsnap, VK_IMAGE_VIEW_TYPE_2D, water.dsnap.format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if (!copy || !copy->image || !dpre) return;
+    level[k].done = f + 1;
+    float pc[32];
+    memcpy(pc, gtao.pc, sizeof pc);
+    uint32_t w, h, cw, ch;
+    gtao_content(&water.dsnap, &w, &h);
+    // (all of the copy that the render scale uses: handheld's 1280x720 of the lit image fill it too)
+    cw = (uint32_t)content_extent((int)copy->width, copy->scalable, copy->sx, copy->ax), ch = (uint32_t)content_extent((int)copy->height, copy->scalable, copy->sy, copy->ay);
+    pc[19] = level[k].y;
+    pc[20] = water_time();
+    // (the strength, and the sun's light: 16 bits each, up to 7.9)
+    uint32_t kl = (uint32_t)(fmaxf(fminf(gtao_env("LARECOMP_WATER_CAUSTIC_K", 1.0f), 7.9f), 0) * dusk * 4096 + 0.5f) | (uint32_t)(fminf(caus.light, 7.9f) * 4096 + 0.5f) << 16;
+    memcpy(&pc[21], &kl, 4);
+    pc[23] = caus.to[0], pc[24] = caus.to[2];
+    memcpy(&pc[25], &(uint32_t){ch | cw << 16}, 4);
+    pc[26] = (float)w, pc[27] = (float)h;
+    memcpy(pc + 28, level[k].box, 16);
+    vk_end_pass();
+    VkImageView in[3] = {dpre, caus.normals, caus.mask};
+    post_pc_big = pc;
+    post_area_w = cw, post_area_h = ch;
+    post_pass_ex(vk_cmd(), "caustics.frag", in, 3, copy, NULL, false, NULL, 3);
+    post_area_w = post_area_h = 0;
+    post_pc_big = NULL;
+    vk_full_barrier(vk_cmd());
+    static int nlog;
+    if (nlog++ < 2) LOG("[water] caustics: water at %.2f, to the sun (%.2f, %.2f, %.2f), its light %.2f\n", level[k].y, caus.to[0], caus.to[1], caus.to[2], caus.light);
+}
+
 static void water_before(Prog *pr) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t frame = renderer_exec_frame();
@@ -13379,9 +13521,10 @@ static void water_before(Prog *pr) {
     if (!db || !cb || !db->image || !cb->image || db->levels < 1) return;
     vk_end_pass();
     vk_full_barrier(vk_cmd());
-    if (!water_copy(&water.dsnap, db, VK_IMAGE_ASPECT_DEPTH_BIT) || !water_copy(&water.csnap, cb, VK_IMAGE_ASPECT_COLOR_BIT)) return;
+    bool after = water_reflect_on() || (water_extras() & ~2);  // (caustics alone: nothing to do once the water is drawn)
+    if (!water_copy(&water.dsnap, db, VK_IMAGE_ASPECT_DEPTH_BIT) || (after && !water_copy(&water.csnap, cb, VK_IMAGE_ASPECT_COLOR_BIT))) return;
     vk_full_barrier(vk_cmd());
-    water.pending = true, water.target = gtao.target, water.depth = st.rt.depth;
+    water.pending = after, water.target = gtao.target, water.depth = st.rt.depth;
 }
 
 // The ripples' and caustics' time, in seconds: real time while water is drawn, so they move alike at every frame rate. A long
@@ -13418,18 +13561,15 @@ static void water_apply_pending(void) {
     if (!dnow || !dpre || !cpre || !probe) return;  // (no reflection cube in this frame's lighting: none)
     float pc[32];
     memcpy(pc, gtao.pc, sizeof pc);
-    int extras = water_extras();
+    int extras = water_extras() & ~2;  // (the caustics are in the floor already: caustics_before)
     pc[20] = water_reflect_on() ? gtao_env("LARECOMP_WATER_STRENGTH", 1.0f) : 0;
-    pc[21] = (float)extras;  // (bits: 1 depth, 2 caustics, 4 vivid)
+    pc[21] = (float)extras;  // (bits: 1 depth, 4 vivid)
     pc[23] = water_time();
     uint32_t cw, ch;
     gtao_content(tb, &cw, &ch);
     pc[24] = (float)cw / (float)tb->width, pc[25] = (float)ch / (float)tb->height;  // (the mirrored scene fills as much of its images)
     pc[26] = (float)cw, pc[27] = (float)ch;
-    // (depth: how fast the light fades per metre, and caustics' brightness, x: 16 bits each, up to 7.9)
-    uint32_t ak = (uint32_t)(fminf(gtao_env("LARECOMP_WATER_ABSORB", 1.0f), 7.9f) * 4096 + 0.5f) |
-                  (uint32_t)(fminf(gtao_env("LARECOMP_WATER_CAUSTIC_K", 1.0f), 7.9f) * 4096 + 0.5f) << 16;
-    memcpy(&pc[28], &ak, 4);
+    pc[28] = gtao_env("LARECOMP_WATER_ABSORB", 1.0f);  // (depth: how fast the light fades per metre, x)
     pc[30] = gtao_env("LARECOMP_WATER_DEBUG", 0);
     if (sky) {  // (its turn, and its colour in 3 x 10 bits, square roots up to 8)
         uint32_t t = 0;
@@ -13453,8 +13593,7 @@ static void water_apply_pending(void) {
     post_area_w = post_area_h = 0;
     post_pc_big = NULL, post_mips_last = false;
     static int nlog;
-    if (nlog++ < 2) LOG("[water] on: %ux%u, reflection strength %.2f, depth %d, caustics %d, vivid %d\n", cw, ch,
-                        pc[20], extras & 1, extras >> 1 & 1, extras >> 2 & 1);
+    if (nlog++ < 2) LOG("[water] on: %ux%u, reflection strength %.2f, depth %d, vivid %d\n", cw, ch, pc[20], extras & 1, extras >> 2 & 1);
     extern void planar_level_probe(VkImageView dnow, VkImageView dpre, const float *pc);
     planar_level_probe(dnow, dpre, pc);
 }
@@ -14688,6 +14827,7 @@ static void gtao_forget(NvnTexture *t) {
     if (water.target == t || water.depth == t) water.pending = false, water.target = water.depth = NULL;
     if (water_probe_tex == t) water_probe = VK_NULL_HANDLE, water_probe_tex = NULL;
     if (water_sky.tex == t) water_sky.view = VK_NULL_HANDLE, water_sky.tex = NULL;
+    if (caus.tex[0] == t || caus.tex[1] == t) memset(&caus, 0, sizeof caus);
 }
 
 // (vk_present_draw: how far right / down the window's crop of the image reaches, as fractions - Z-A's handheld frame
