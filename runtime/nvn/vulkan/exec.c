@@ -3115,6 +3115,8 @@ static int objmv_plants(void);
 static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h, TexBackend *own, const float *to_prev);
 static VkPipeline fg_plants_pipe(VkDescriptorSetLayout *dsl, VkPipelineLayout *layout);
 static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageView sv, const float *u, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh);
+static bool fg_turns(const float *u, float *half);
+static void fg_turn(TexBackend *out, TexBackend *mvb, VkImageView zv, VkImageView sv, const float *u, const float *half, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh);
 static void objmv_check(TexBackend *sb, TexBackend *mvb, uint32_t w, uint32_t h, bool cam);
 static void planar_light(Prog *pr, Pipe *pp, const VkDescriptorImageInfo *fii, VkDescriptorSet vset, const uint32_t *dyn,
                          uint32_t nv_dyn, const float rs0[4], const float *tint, uint32_t streams, const PlDrawCall *dc);
@@ -10603,9 +10605,9 @@ static VkImageView post_view(TexBackend *d) {
 
 // Its images (kept until the size changes): 0 motion vectors (RG16F), 1 reactive mask (R8), 2 FSR 2's output (RGBA8);
 // 3-6 pv_resolve's; 7 the motion for DLSS Frame Generation, where the upscaler gets less than it wants; 8 what the plants
-// do of their own, for it (fg_plants)
+// do of their own, for it (fg_plants); 9 the motion for it while the camera moves (fg_turn)
 static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
-    static TexBackend img[9];
+    static TexBackend img[10];
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h)) {
         vk_views_forget(d);
@@ -10693,18 +10695,14 @@ static void inv4(const float *m, float *o) {  // (a 4x4 inverse; the same layout
     for (int i = 0; i < 16; i++) o[i] = a[i] * r;
 }
 
-// o = prev x inverse(cur) (by columns): this frame's clip space -> the last one's. In double precision, multiplied here
-// and not in the shader: Z-A's city lies a kilometre from the world's origin, where the way through world space in 32
-// bits was off by a quarter of a pixel with the camera still. A camera that didn't move: exactly the identity.
-static void reproject(const float *cur, const float *prev, float *o) {
-    double m[4][8];
-    bool ok = memcmp(cur, prev, 64) != 0;
+// m's left half (by rows) inverted into its right half; false: it has no inverse
+static bool invert(double m[4][8]) {
     for (int r = 0; r < 4; r++)
-        for (int c = 0; c < 4; c++) m[r][c] = cur[c * 4 + r], m[r][c + 4] = r == c;
-    for (int i = 0; i < 4 && ok; i++) {  // (Gauss-Jordan, the largest pivot)
+        for (int c = 0; c < 4; c++) m[r][c + 4] = r == c;
+    for (int i = 0; i < 4; i++) {  // (Gauss-Jordan, the largest pivot)
         int p = i;
         for (int r = i + 1; r < 4; r++) if (fabs(m[r][i]) > fabs(m[p][i])) p = r;
-        if (m[p][i] == 0) { ok = false; break; }
+        if (m[p][i] == 0) return false;
         for (int c = 0; c < 8; c++) { double t = m[i][c]; m[i][c] = m[p][c], m[p][c] = t; }
         double d = 1 / m[i][i];
         for (int c = 0; c < 8; c++) m[i][c] *= d;
@@ -10713,6 +10711,17 @@ static void reproject(const float *cur, const float *prev, float *o) {
             if (r != i) for (int c = 0; c < 8; c++) m[r][c] -= k * m[i][c];
         }
     }
+    return true;
+}
+
+// o = prev x inverse(cur) (by columns): this frame's clip space -> the last one's. In double precision, multiplied here
+// and not in the shader: Z-A's city lies a kilometre from the world's origin, where the way through world space in 32
+// bits was off by a quarter of a pixel with the camera still. A camera that didn't move: exactly the identity.
+static void reproject(const float *cur, const float *prev, float *o) {
+    double m[4][8] = {{0}};
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) m[r][c] = cur[c * 4 + r];
+    const bool ok = memcmp(cur, prev, 64) != 0 && invert(m);
     for (int c = 0; c < 4; c++)
         for (int r = 0; r < 4; r++) {
             double v = 0;
@@ -10895,6 +10904,8 @@ static bool fsr2_copy(Prog *pr) {
     if (own) fg_plants_pipe(NULL, NULL);  // (built with the engine's first ones, not at the first plant)
     TexBackend *to = full;  // DLSS Frame Generation's: with the plants', which the upscaler and the built-in engine go on without
     const bool plants = full && objmv_replay(full, zv, w, h, own, u);  // (DLAA: the characters' own motion over the camera's)
+    float half[16];
+    TexBackend *bent = fg && full && !reset && fg_turns(u, half) ? fsr2_image(9, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) : NULL;
     if (plants && full == mvb && !only) {
         to = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
@@ -10904,13 +10915,14 @@ static bool fsr2_copy(Prog *pr) {
     vk_full_barrier(cb);
     objmv_check(sb, mvb, w, h, false);
     if (fg && full) {
-        VkFgMotion m = {.frame = f, .depth = zv, .mv = full, .mv_dlss = to ? to : full, .w = w, .h = h, .ow = ow, .oh = oh,
+        VkFgMotion m = {.frame = f, .depth = zv, .mv = full, .mv_dlss = bent ? bent : to ? to : full, .w = w, .h = h, .ow = ow, .oh = oh,
                         .vp = mv_vp[0], .jx = fsr2_jx, .jy = fsr2_jy, .reset = reset};
         // (a cut's motion is left at none, as FSR's)
         memcpy(m.to_prev, u, sizeof m.to_prev);
         reproject(reset ? mv_vp[0] : mv_vp[1], mv_vp[0], m.to_cur);
         vk_fg_motion(&m);
         if (plants && to) fg_plants(to, own, zv, sv, u, w, h, ow, oh);  // (after it: it has read mv by now, which can be the same image)
+        if (bent) fg_turn(bent, to ? to : full, zv, sv, u, half, w, h, ow, oh);
         fg_frame = f;
         ss_forget();  // (a compute pass: the next draw sets its own again)
     }
@@ -12615,7 +12627,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
 // - averaged over the plants around it at its distance, where one within 4 pixels moves otherwise by 2 (none) to 6 pixels
 //   (all of the average): blades that cross pull at the same pixels. (These and the 16 below: in a picture of 2160 lines);
 // - further than 16 pixels from a character (stencil 0x30-0x3F).
-// Against the real frame in between (every second frame made, 4K, DLSS at 50 %, three places, 100 frames), grass off by over
+// Against the real frame in between (every second frame made, 4K, DLSS at 50 %, three recordings in two places, 100 frames), grass off by over
 // 60 of 255: 0.111 -> 0.068, 0.267 -> 0.249 and 0.314 -> 0.241 % of its pixels; everything else as before.
 static VkPipeline fg_plants_pipe(VkDescriptorSetLayout *dsl, VkPipelineLayout *layout) {
     static VkPipeline pipe;
@@ -12642,6 +12654,65 @@ static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageV
     VkImageView in[3] = {post_view(own), zv, sv}, out = post_view(mvb);
     pv_set_images(set, in, 3, &bi);
     pv_draw(cb, pipe, layout, set, &out, 1, w, h, true);
+    vk_full_barrier(cb);
+    ss_forget();
+}
+
+// ---- the camera's turn for DLSS Frame Generation
+// DLSS puts a made frame's points in the middle of their vectors. While the camera turns they don't pass there: they move on
+// curves, slower in the middle of the picture than at its sides, and the made frame showed them beside their way. So each
+// vector becomes twice the way to where the point is seen halfway through the camera's motion, which leads through the right
+// place. The upscaler and the built-in engine keep the motion as it is.
+// - By at most FG_TURN_MOST shown pixels: a straight vector can't lead through the middle and to both ends of a curve, and
+//   further off the two frames it is made of no longer cover each other (with no limit a fast turn came out blurred);
+// - not for what moves otherwise, such as a running player the camera follows, and less within some 150 pixels (of a picture
+//   of 2160 lines) of such a character: DLSS draws its outline from both;
+// - for 2x only: at 3x and 4x no made frame lies in the middle, and they couldn't be tested.
+// Against the real frame in the middle and the motion before, 4K with DLSS at 50 %, 13 stretches in three places: a fast turn
+// 0.66 -> 0.47 % of the picture off by over 24 of 255 and 2.37 -> 1.37 % of the characters (at 30 real frames a second
+// 3.65 -> 2.89 and 9.63 -> 8.45); running, walking and slow turns less or within 0.01 of before, characters at most 0.06 more,
+// about what a meaningless change of the vectors makes. The made frames of a turn are softer for it: up to 0.9 points less of the real one's
+// gradient (some 82 %), at 30 up to 2.1
+// half: this frame's clip space -> the one halfway to the last frame's: the matrix that applied twice is to_prev (u), so the
+// camera is taken to turn and move evenly (Denman and Beavers' iteration). LARECOMP_FG_TURN=0: off
+#define FG_TURN_MOST 1.0f
+static struct { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout dsl; } fgt;
+static bool fg_turns(const float *u, float *half) {
+    static int on = -1;
+    if (on < 0) on = !ENV("LARECOMP_FG_TURN") || atoi(ENV("LARECOMP_FG_TURN")) != 0;
+    if (!on || vk_fg_n() != 2 || !vk_fg_dlss(2) || vk_fg_engine_now() == FG_ENGINE_BUILTIN) return false;
+    if (!fgt.pipe)  // (with the engine's first ones, not at the first turn)
+        fgt.pipe = pv_pipeline("fg_turn.frag", 3, true, &(VkFormat){VK_FORMAT_R16G16_SFLOAT}, 1, &fgt.dsl, &fgt.layout);
+    bool still = true;
+    for (int i = 0; i < 16; i++) still = still && u[i] == (i % 5 == 0);
+    if (still) return false;
+    double y[4][8] = {{0}}, z[4][8] = {{0}};
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) y[r][c] = u[c * 4 + r], z[r][c] = r == c;
+    for (int i = 0; i < 8; i++) {
+        double a[4][8], b[4][8];
+        memcpy(a, y, sizeof a), memcpy(b, z, sizeof b);
+        if (!invert(a) || !invert(b)) return false;
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 4; c++) y[r][c] = (y[r][c] + b[r][c + 4]) / 2, z[r][c] = (z[r][c] + a[r][c + 4]) / 2;
+    }
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) half[c * 4 + r] = (float)y[r][c];
+    return true;
+}
+static void fg_turn(TexBackend *out, TexBackend *mvb, VkImageView zv, VkImageView sv, const float *u, const float *half, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh) {
+    float k[40] = {0};
+    memcpy(k, u, 64), memcpy(k + 16, half, 64), memcpy(k + 32, u + 16, 16);
+    const float shown = (float)ow / (float)w, step = 64.0f * (float)oh / 2160.0f / shown;  // (shown: pixels of the shown picture to one here)
+    k[36] = shown, k[37] = FG_TURN_MOST, k[38] = step > 1 ? floorf(step + 0.5f) : 1;
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    if (g_gpuprof_frame) gp_mark(cb, "camera's turn for DLSS %ux%u", w, h);
+    VkDescriptorSet set = vk_alloc_set(fgt.dsl);
+    VkDescriptorBufferInfo bi = ubo_span(vk_transient_copy(k, sizeof k, 256), sizeof k);
+    VkImageView in[3] = {post_view(mvb), zv, sv}, to = post_view(out);
+    pv_set_images(set, in, 3, &bi);
+    pv_draw(cb, fgt.pipe, fgt.layout, set, &to, 1, w, h, false);
     vk_full_barrier(cb);
     ss_forget();
 }

@@ -406,6 +406,43 @@ static const char *builtin_src(const char *name, int *stage) {
                "  mv = cam + o * k;\n"
                "}\n";
     }
+    // The motion for DLSS Frame Generation along the camera's curve (exec.c fg_turn says why): a vector's middle where the point
+    // is seen halfway through the camera's motion, by at most px.y shown pixels. Less for what moves by 3 to 10 % of the
+    // camera's motion itself, and around a character that does, up to 3 steps of px.z pixels away (5 x 5 reads)
+    if (!strcmp(name, "fg_turn.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D motion;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D dep;\n"
+               "layout(set = 0, binding = 2) uniform usampler2D sten;\n"
+               "layout(set = 0, binding = 3) uniform U { mat4 to_prev, to_half; vec4 jit, px; } u;\n"
+               "layout(location = 0) out vec2 mv;\n"
+               "vec4 at(ivec2 i) {\n"
+               "  vec2 uv = (vec2(i) + 0.5 - u.jit.xy) * u.jit.zw;\n"
+               "  return vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(texelFetch(dep, i, 0).r, 1e-7), 1.0);\n"
+               "}\n"
+               "vec2 way(vec4 p, vec4 c) { return (c.xy / c.w - p.xy) * vec2(0.5, -0.5) / u.jit.zw; }\n"  // (in pixels)
+               "float own(ivec2 i, vec2 cam) {\n"
+               "  return clamp((distance(texelFetch(motion, i, 0).xy, cam) / (length(cam) + 1e-3) - 0.03) / 0.07, 0.0, 1.0);\n"
+               "}\n"
+               "void main() {\n"
+               "  ivec2 i = ivec2(gl_FragCoord.xy), hi = textureSize(motion, 0) - 1;\n"
+               "  vec4 p = at(i), a = u.to_prev * p, b = u.to_half * p;\n"
+               "  mv = texelFetch(motion, i, 0).xy;\n"
+               "  if (!(a.w > 0.0 && b.w > 0.0)) return;\n"  // (behind a camera)
+               "  vec2 cam = way(p, a), o = 2.0 * way(p, b) - cam;\n"
+               "  float size = length(o) * u.px.x, near = 0.0;\n"
+               "  if (!(size > 0.02)) return;\n"  // (less than the image's own rounding; or not a number)
+               "  for (int y = -2; y <= 2; y++)\n"
+               "    for (int x = -2; x <= 2; x++) {\n"
+               "      ivec2 j = clamp(i + ivec2(x, y) * int(u.px.z), ivec2(0), hi);\n"
+               "      if ((texelFetch(sten, j, 0).r & 0xF0u) != 0x30u) continue;\n"
+               "      vec4 q = at(j);\n"
+               "      near = max(near, own(j, way(q, u.to_prev * q)) * (1.0 - length(vec2(x, y)) / 3.0));\n"
+               "    }\n"
+               "  mv += o * (1.0 - own(i, cam)) * (1.0 - near) * min(1.0, u.px.y / size);\n"
+               "}\n";
+    }
     // DLAA for the clothing screen's character (exec.c pv_resolve), before DLSS: its motion vectors as fsr2_mv's, through
     // the character's own transform (camera x its model matrix: the camera stays, the model turns), none where nothing
     // was drawn (alpha 0); and its alpha as a grey picture, resolved by a DLSS feature of its own.
