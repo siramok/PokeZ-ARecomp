@@ -66,6 +66,33 @@ static const char fg_depth_glsl[] =
     "    if (all(lessThan(g, imageSize(dst)))) imageStore(dst, g, vec4(texelFetch(src, g, 0).r));\n"
     "}\n";
 
+// The picture with what lies at x moved by bend(x) (exec.c fg_turn). A cubic of 4 x 4 pixels with a = -0.75, which keeps the
+// sharpness DLSS's made frames have without it: with Catmull-Rom's -0.5 they came out softer, a = -1 sharpened them. The two
+// pixels in the middle of each row and column in one filtered read: 9 reads
+static const char fg_bend_glsl[] =
+    "#version 450\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform sampler2D src;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D bend;\n"
+    "layout(set = 0, binding = 5, rgba8) uniform writeonly image2D dst;\n"
+    "const float a = -0.75;\n"
+    "vec2 mid(vec2 n) { return ((a + 2.0) * n - (a + 3.0)) * n * n + 1.0; }\n"        // (the weight of a pixel n < 1 away)
+    "vec2 far(vec2 n) { return ((a * n - 5.0 * a) * n + 8.0 * a) * n - 4.0 * a; }\n"  // (1 < n < 2)
+    "void main() {\n"
+    "  ivec2 i = ivec2(gl_GlobalInvocationID.xy), n = textureSize(src, 0);\n"
+    "  if (any(greaterThanEqual(i, n))) return;\n"
+    "  vec4 c = texelFetch(src, i, 0);\n"
+    "  vec2 d = textureLod(bend, (vec2(i) + 0.5) / vec2(n), 0.0).xy;\n"
+    "  if (d != vec2(0.0)) {\n"
+    "    vec2 p = vec2(i) - d, f = floor(p), t = p - f, w1 = mid(t), w2 = mid(1.0 - t);\n"
+    "    vec2 w[3] = vec2[3](far(1.0 + t), w1 + w2, far(2.0 - t)), at[3] = vec2[3](f - 0.5, f + 0.5 + w2 / (w1 + w2), f + 2.5);\n"
+    "    c.rgb = vec3(0.0);\n"
+    "    for (int l = 0; l < 3; l++)\n"
+    "      for (int k = 0; k < 3; k++) c.rgb += w[l].y * w[k].x * textureLod(src, vec2(at[k].x, at[l].y) / vec2(n), 0.0).rgb;\n"
+    "  }\n"
+    "  imageStore(dst, i, c);\n"
+    "}\n";
+
 // Frame generation (runtime/gfx/vk/device/vk_framegen.c): the motion between the last frame and the new one by block
 // matching on one level of a luma pyramid, one vector per 16x16 pixels of the picture (32x32 at the coarsest), in
 // pixels. For each vector,
