@@ -1712,11 +1712,11 @@ static void rows_compat(bool in_game, bool la) {
              "há menos engasgos. Auto liga em todas as GPUs.\n"
              "Memória de vídeo: cerca de 350 MB a mais."},
             {"Builds every shader you have used before while the game starts. The start takes longer, but you get less "
-             "stutter in play. Auto turns it off on AMD cards with Vulkan, where it led to crashes in battles. On also "
-             "keeps them all in RAM on PCs with less than 24 GB, which takes about 2 GB more.",
+             "stutter in play. Auto turns it off with AMD's own Vulkan driver, where it led to crashes in battles. On "
+             "also keeps them all in RAM on PCs with less than 24 GB, which takes about 2 GB more.",
              "Monta todos os shaders já usados enquanto o jogo inicia. O início demora mais, mas há menos engasgos "
-             "durante o jogo. Auto desliga em placas AMD com Vulkan, onde levou a travamentos em batalhas. Ligado "
-             "também os mantém na RAM em PCs com menos de 24 GB, o que ocupa cerca de 2 GB a mais."},
+             "durante o jogo. Auto desliga com o driver Vulkan da própria AMD, onde levou a travamentos em batalhas. "
+             "Ligado também os mantém na RAM em PCs com menos de 24 GB, o que ocupa cerca de 2 GB a mais."},
             {"Checks only the parts of the game's memory that changed instead of comparing all of it, which saves CPU "
              "time. Auto turns it on for every GPU.",
              "Verifica só as partes da memória do jogo que mudaram, em vez de comparar tudo, o que poupa a CPU. Auto "
@@ -2409,6 +2409,22 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     if (!any_popup && !typing) {
         int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
                  : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
+        // Left / Right with the cursor on the tab bar: the same, past either end too (ImGui's own move stopped there, or
+        // went to the close button). Held down, it stops at the end and goes round with a new press.
+        if (!step && focused_tab != -99 && ImGui::GetCurrentContext()->NavCursorVisible) {
+            auto pressed = [](std::initializer_list<ImGuiKey> keys, bool repeat) {
+                for (ImGuiKey k : keys) if (ImGui::IsKeyPressed(k, repeat)) return true;
+                return false;
+            };
+            const auto left = {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_LeftArrow};
+            const auto right = {ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight, ImGuiKey_RightArrow};
+            int first = 0, last = ntabs - 1;
+            while (first < cur && !tabs[first].on) first++;
+            while (last > cur && !tabs[last].on) last--;
+            if (pressed(left, cur != first)) step = -1;
+            else if (pressed(right, cur != last)) step = 1;
+            if (pressed(left, true) || pressed(right, true)) ImGui::NavMoveRequestCancel();
+        }
         if (step) {
             int i = cur;
             do i = (i + step + ntabs) % ntabs; while (!tabs[i].on);
