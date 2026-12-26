@@ -48,7 +48,7 @@ static uint64_t hsetp2(int pa, int pb, int a, int b, int cmp, int p, bool pneg, 
 // MOV Rd, c[2][off]: an image's handle (0x120 + 8 * slot)
 static uint64_t mov_handle(int d, uint32_t off) { return 0x4c98000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)(off / 4) << 20 | 2ull << 34 | 0xFull << 39; }
 
-// SUST.B.P / SURED.B: data from Rd, x y layer in Ra.., handle in Rh, dim 3 2D, 4 2D array
+// SUST.B / SURED.B: data from Rd, x y layer in Ra.., handle in Rh, dim 3 2D, 4 2D array
 static uint64_t sust(int d, int a, int h, int dim) { return 0xeb20000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | 15ull << 20 | (uint64_t)dim << 33 | (uint64_t)h << 39; }
 static uint64_t sured(int d, int a, int h, int dim, int op) { return 0xeb50000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | (uint64_t)op << 24 | (uint64_t)dim << 33 | (uint64_t)h << 39; }
 
@@ -125,9 +125,9 @@ static const Case *cases(int *n) {
     CASE("HSETP2.LT.AND PT (per half)", "p1", 1, mov32i(1, 0xBC000000u), mov32i(2, 0), hsetp2(0, 1, 1, 2, LT, 7, false, AND, false));
     // Image writes by handle: in fragment GLSL only (tools/test_translate_images.sh runs those; here their SPIR-V is
     // checked), dropped anywhere else, with the shader still running
-    CASE("SUST.P 2D array", "r4", 5u, mov32i(4, 5), mov_handle(3, 0x130), sust(8, 4, 3, 4));
-    CASE("SUST.P 2D, and another image", "r4", 5u, mov32i(4, 5), mov_handle(3, 0x120), sust(8, 4, 3, 3), mov_handle(3, 0x158), sust(8, 4, 3, 4));
-    CASE("SURED.MAX 2D array", "r4", 5u, mov32i(4, 5), mov_handle(3, 0x128), sured(8, 4, 3, 4, 2));
+    CASE("SUST.B 2D array", "r4", 5u, mov32i(4, 5), mov_handle(3, 0x130), sust(8, 4, 3, 4));
+    CASE("SUST.B 2D, and another image", "r4", 5u, mov32i(4, 5), mov_handle(3, 0x120), sust(8, 4, 3, 3), mov_handle(3, 0x158), sust(8, 4, 3, 4));
+    CASE("SURED.B.MAX 2D array", "r4", 5u, mov32i(4, 5), mov_handle(3, 0x128), sured(8, 4, 3, 4, 2));
     // LDC.64 with the address register among the destinations: both words come from the original address (the
     // test's constant buffer 3 holds 0x1000 + word index at every word)
     CASE("LDC.64 R4, c[3][R4+4] (low)", "r4", 0x1003u, mov32i(4, 8), ldc(4, 4, 3, 4, 5));

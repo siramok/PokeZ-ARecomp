@@ -250,6 +250,7 @@ typedef struct TexBackend {
     // (g_vk.lean_usage) the only formats views of this image may have: nview_fmt 0 = any compatible one
     VkFormat view_fmt[2];
     uint8_t nview_fmt;
+    VkImageUsageFlags view_usage;  // an image shaders can store to: what its views in other formats are for (else 0)
     struct TexBackend *store;  // the image shaders' stores by handle go to, copied from and to this one (vk_store_image)
 } TexBackend;
 

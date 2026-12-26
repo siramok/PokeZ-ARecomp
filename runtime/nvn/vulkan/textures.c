@@ -520,6 +520,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         depthfmt = false;
     }
     b->format = vf;
+    b->view_usage = ci.usage & VK_IMAGE_USAGE_STORAGE_BIT ? ci.usage & ~VK_IMAGE_USAGE_STORAGE_BIT : 0;
     b->width = tw; b->height = th; b->depth = depth; b->layers = layers; b->levels = levels; b->samples = samples;
     b->aspect = depthfmt ? aspect_of(t->format) : VK_IMAGE_ASPECT_COLOR_BIT;
     b->base_type = type == VK_IMAGE_TYPE_1D ? (layers > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D)
@@ -1830,6 +1831,9 @@ VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uin
     prof_views_created++;
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = b->image, .viewType = type,
                                 .format = fmt, .components = sw, .subresourceRange = {aspect, lv0, nlv, ly0, nly}};
+    // (a view has its image's usage unless it says otherwise, and sRGB for one can't be stored to)
+    VkImageViewUsageCreateInfo vu = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = b->view_usage};
+    if (b->view_usage && fmt != b->format) vi.pNext = &vu;
     VkImageView v;
     if (vkCreateImageView(g_vk.dev, &vi, NULL, &v) != VK_SUCCESS) {
         static int nfail;
@@ -2042,7 +2046,7 @@ static bool store_create(TexBackend *d, uint32_t w, uint32_t h, uint32_t layers)
 TexBackend *vk_store_image(NvnTexture *t) {
     TexBackend *b = vk_tex(t, false);  // (its contents from the CPU first, if it has any: a shader may write a part)
     if ((t->target != 1 && t->target != 4) || b->scalable || b->samples != 1 || b->hd || b->shadow_k > 1) return NULL;
-    if (b->format == VK_FORMAT_R32_UINT) return b;
+    if (b->format == VK_FORMAT_R32_UINT) return b->view_usage ? b : NULL;
     if (b->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return NULL;
     if (!b->store) {
         TexBackend *d = calloc(1, sizeof *d);

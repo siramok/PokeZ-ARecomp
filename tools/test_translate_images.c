@@ -27,7 +27,7 @@ static uint64_t movc(int d, int idx, uint32_t off) {
     return 0x4c98000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)(off / 4) << 20 | (uint64_t)idx << 34 | 0xFull << 39;
 }
 
-// SUST.B.P: texel Rd.., x y (layer) Ra.., handle Rh; mask 15 rgba; dim 3 2D, 4 2D array
+// SUST.B: texel Rd.., x y (layer) Ra.., handle Rh; mask 15 rgba; dim 3 2D, 4 2D array
 static uint64_t sust(int d, int a, int h, int dim, int mask) {
     return 0xeb20000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | (uint64_t)mask << 20 | (uint64_t)dim << 33 | (uint64_t)h << 39;
 }
@@ -37,6 +37,21 @@ static uint64_t sured(int d, int a, int h, int dim, int op, int type) {
     return 0xeb50000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | (uint64_t)type << 20 | (uint64_t)op << 24 |
            (uint64_t)dim << 33 | (uint64_t)h << 39;
 }
+
+// ISETP.LT.U32 Pp, Ra, Rb
+static uint64_t isetp(int p, int a, int b) {
+    return 0x5b60000000000000ull | PT_GUARD | 7 | (uint64_t)p << 3 | (uint64_t)a << 8 | (uint64_t)b << 20 | 7ull << 39 | 1ull << 49;
+}
+
+// What writes more than one register: LDC.64 (Rd, Rd+1), TEXS 2D rgba (Rd, Rd+1, Re, Re+1), TEX 2D rgba (Rd..Rd+3)
+static uint64_t ldc64(int d) { return 0xef90000000000000ull | PT_GUARD | (uint64_t)d | 255ull << 8 | 3ull << 36 | 5ull << 48; }
+static uint64_t texs(int d, int e) {
+    return 0xd000000000000000ull | PT_GUARD | (uint64_t)d | 20ull << 8 | 21ull << 20 | (uint64_t)e << 28 | 8ull << 36 | 4ull << 50 | 1ull << 53;
+}
+static uint64_t tex(int d) { return 0xc038000000000000ull | PT_GUARD | (uint64_t)d | 20ull << 8 | 255ull << 20 | 1ull << 28 | 15ull << 31 | 8ull << 36; }
+
+// LDG.U32 Rd, g[Ra, Ra+1]
+static uint64_t ldg(int d, int a) { return 0xeed0000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | 1ull << 45 | 4ull << 48; }
 
 static uint64_t bra(int skip) { return 0xe240000000000000ull | PT_GUARD | (uint64_t)(skip * 8) << 20 | 0xF; }  // (words, scheduling ones too)
 static uint64_t guard(uint64_t w, int p) { return (w & ~(15ull << 16)) | (uint64_t)p << 16; }  // (8 + p: @!Pp)
@@ -53,7 +68,7 @@ typedef struct {
 #define XYL(x, y, l) mov32i(4, x), mov32i(5, y), mov32i(6, l)
 #define F1 0x3F800000u  // 1.0f
 static const Case *cases(int *n) {
-    static Case c[32];
+    static Case c[48];
     int k = 0;
 #define CASE(nm, ...) c[k++] = (Case){nm, __VA_ARGS__}
     CASE("SUST raw", 1, {2}, IMG_RAW32, 3, 2, 1, 77, {XYL(3, 2, 1), mov32i(8, 77), movc(3, 2, 0x130), sust(8, 4, 3, 4, 15)});
@@ -73,16 +88,30 @@ static const Case *cases(int *n) {
     CASE("handle behind another write", 1, {1}, IMG_RAW32, 0, 1, 1, 77, {XYL(0, 1, 1), movc(3, 2, 0x128), mov32i(8, 77), mov32i(2, 1), sust(8, 4, 3, 4, 15)});
     CASE("the same image twice", 1, {1}, IMG_RAW32, 0, 1, 1, 154, {XYL(0, 1, 1), mov32i(8, 77), movc(3, 2, 0x128), sust(8, 4, 3, 4, 15), sured(8, 4, 3, 4, 0, 0)});
     CASE("two images", 2, {1, 7}, IMG_RAW32, 0, 1, 1, 77, {XYL(0, 1, 1), mov32i(8, 77), movc(3, 2, 0x128), sust(8, 4, 3, 4, 15), movc(3, 2, 0x158), sust(8, 4, 3, 4, 15)});
+    // under the store's own predicate, 0 < 1; another one set in between
+    CASE("handle under the store's predicate", 1, {1}, IMG_RAW32, 0, 1, 1, 77,
+         {XYL(0, 1, 1), mov32i(8, 77), isetp(1, 4, 5), guard(movc(3, 2, 0x128), 1), isetp(2, 5, 4), guard(sust(8, 4, 3, 4, 15), 1)});
     // dropped: the handle isn't known for certain, or the form isn't one that is translated
     CASE("handle overwritten", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x128), mov32i(3, 5), sust(8, 4, 3, 4, 15)});
     CASE("handle under a predicate", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), guard(movc(3, 2, 0x128), 1), sust(8, 4, 3, 4, 15)});
+    CASE("handle under the opposite predicate", 0, {0}, IMG_RAW32, -1, 0, 0, 0,
+         {XYL(0, 1, 1), isetp(1, 4, 5), guard(movc(3, 2, 0x128), 9), guard(sust(8, 4, 3, 4, 15), 1)});
+    CASE("predicate set after the handle", 0, {0}, IMG_RAW32, -1, 0, 0, 0,
+         {XYL(0, 1, 1), movc(3, 2, 0x120), isetp(1, 5, 4), guard(movc(3, 2, 0x128), 1), isetp(1, 4, 5), guard(sust(8, 4, 3, 4, 15), 1)});
+    CASE("handle overwritten by LDC.64", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x128), ldc64(2), sust(8, 4, 3, 4, 15)});
+    CASE("handle overwritten by TEXS", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x128), texs(10, 2), sust(8, 4, 3, 4, 15)});
+    CASE("handle overwritten by TEX", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x128), tex(0), sust(8, 4, 3, 4, 15)});
     CASE("handle behind a jump's target", 0, {0}, IMG_RAW32, -1, 0, 0, 0,
          {XYL(0, 1, 1), movc(3, 2, 0x128), guard(bra(2), 1), mov32i(2, 1), sust(8, 4, 3, 4, 15)});
     CASE("handle of another place", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x118), sust(8, 4, 3, 4, 15)});
+    CASE("handle past the eighth slot", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x160), sust(8, 4, 3, 4, 15)});
+    CASE("half a handle", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x12c), sust(8, 4, 3, 4, 15)});
     CASE("handle of another buffer", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 3, 0x128), sust(8, 4, 3, 4, 15)});
     CASE("no handle", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), sust(8, 4, 3, 4, 15)});
     CASE("SUST with a mask", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x128), sust(8, 4, 3, 4, 7)});
     CASE("SUST 3D", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x128), sust(8, 4, 3, 5, 15)});
+    CASE("SUST clamped", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x128), sust(8, 4, 3, 4, 15) | 1ull << 49});
+    CASE("SURED with x in bytes", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x128), sured(8, 4, 3, 4, 2, 0) | 1ull << 23});
     CASE("SURED S32", 0, {0}, IMG_RAW32, -1, 0, 0, 0, {XYL(0, 1, 1), movc(3, 2, 0x128), sured(8, 4, 3, 4, 2, 1)});
 #undef CASE
     *n = k;
@@ -182,7 +211,6 @@ int main(int argc, char **argv) {
         if (s->nimg != cs[i].nimg) FAIL("%d images, not %d", s->nimg, cs[i].nimg);
         for (int k = 0; k < s->nimg && k < 2; k++) if (s->img[k] != cs[i].slot[k]) FAIL("image %d is slot %d, not %d", k, s->img[k], cs[i].slot[k]);
         if (!strstr(s->msl, "surface store dropped") != (cs[i].nimg > 0)) FAIL("%s", cs[i].nimg ? "dropped" : "not dropped");
-        if (s->nimg && strstr(s->msl, "early_fragment_tests")) FAIL("early fragment tests");  // (a write must not depend on them)
         if (!s->nimg) { maxwell_free(s); continue; }  // (nothing to run)
         const char *h = strstr(s->msl, "uint pack11("), *he = h ? strstr(h, "void main() {") : NULL;
         const char *b = strstr(s->msl, "void main() {"), *e = b ? strstr(b, "  } while (false);") : NULL;
@@ -197,6 +225,16 @@ int main(int argc, char **argv) {
         fprintf(o, "static void run() %.*s  } while (false);\n}\n}\n", (int)(e - b) - 12, b + 12);
         maxwell_free(s);
     }
+    // a shader that reads the game's memory in lazy chunks gets early fragment tests, unless it writes an image
+    maxwell_gmem_base = 0x100000000ull, maxwell_gmem_size = 1ull << 30, maxwell_gmem_lazy = true, maxwell_gmem_chunk_shift = 21;
+    for (int i = 0; i < 2; i++) {
+        const Case c = {"early fragment tests", .insn = {mov32i(4, 0), mov32i(5, 1), ldg(8, 4), movc(3, 2, 0x128), i ? sust(8, 4, 3, 4, 15) : NOP}};
+        ShaderInfo *s = translate(&c, 1, STAGE_FRAGMENT);
+        if (!s->msl || s->nimg != i || !strstr(s->msl, "early_fragment_tests") != i)
+            printf("FAIL %s %s an image write: %s\n", c.name, i ? "with" : "without", s->msl ? "wrong" : s->error), bad++;
+        maxwell_free(s);
+    }
+    maxwell_gmem_lazy = false, maxwell_gmem_base = maxwell_gmem_size = 0, maxwell_gmem_chunk_shift = 0;
     for (int i = 0; i < n; i++) {
         // not in the other stages, not in MSL, not where the device can't: dropped, and the shader still there
         for (int k = 0; k < 4; k++) {

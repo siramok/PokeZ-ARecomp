@@ -1356,9 +1356,19 @@ static void emit_tex(Ctx *c, uint64_t w, bool bindless) {
 }
 
 // ------------------------------------------------------------------ images written by handle
+// Has predicate p been set after the last write of register r? (Goes by the text written so far, as track_w does.)
+static bool pred_set_since(const Ctx *c, int p, int r) {
+    char reg[16], pred[16];
+    snprintf(reg, sizeof reg, " r%d = ", r);
+    snprintf(pred, sizeof pred, " p%d = ", p);
+    const char *last = NULL;
+    for (const char *s = c->body.buf; s && (s = strstr(s, reg)); s++) last = s;
+    return !last || strstr(last, pred);
+}
+
 // The image slot behind handle register r at the instruction at pc: the last instruction writing r must be a MOV from
-// the image handles' place in constant buffer 2, under no guard or this instruction's own, with no jump target after it
-// (another path could bring another handle). -1: not found, the write is dropped.
+// the image handles' place in constant buffer 2, under no guard or this instruction's own with its predicate the same
+// since, with no jump target after it (another path could bring another handle). -1: not found, the write is dropped.
 static int image_slot(const Ctx *c, int r, uint64_t w, uint32_t pc) {
     for (size_t i = pc / 8; !c->label[i] && i > 1;) {
         if (--i % 4 == 0) {  // (a scheduling word)
@@ -1372,7 +1382,8 @@ static int image_slot(const Ctx *c, int r, uint64_t w, uint32_t pc) {
         if (op == 0x4c98 >> 3 && d == r) {  // MOV Rd, c[idx][off]
             uint32_t off = (uint32_t)bits(p, 20, 14) * 4, g = (uint32_t)bits(p, 16, 4);
             if (bits(p, 34, 5) != 2 || off < 0x120 || off >= 0x160 || off % 8) return -1;  // (8 slots)
-            return g == PT || g == bits(w, 16, 4) ? (int)(off - 0x120) / 8 : -1;
+            if (g != PT && (g != bits(w, 16, 4) || (g != 15 && pred_set_since(c, (int)(g & 7), r)))) return -1;  // (15: never)
+            return (int)(off - 0x120) / 8;
         }
         // (any other: arithmetic writes d, the loads and textures up to four registers from it, a TEXS / TLDS / TLD4S also
         // two from its second. Ones without a destination are taken for writes too: at worst the image isn't found)
@@ -1383,17 +1394,17 @@ static int image_slot(const Ctx *c, int r, uint64_t w, uint32_t pc) {
     return -1;
 }
 
-// SUST.B (surface store, .P: formatted) and SURED.B (surface reduction), both by handle. Pokemon Z-A's own water
+// SUST.B (surface store by components) and SURED.B (surface reduction), both by handle. Pokemon Z-A's own water
 // reflections are made with them in three fragment passes: one clears an image, one projects every pixel mirrored in up to
 // three water planes and keeps the lowest one to land on each place (an atomic max of row << 16 | column), one fetches
-// those pixels' colours. Per Ryujinx's and yuzu's tables: Rd data, Ra.. x, y (, layer), bit 20 component mask or data
-// type, 24 the reduction, 33 dimensions, 39 the handle, 49 out of bounds (0: ignored, 1: nearest, 2: trap). The ones
-// not used there (.D, other masks, types and dimensions, other stages, Metal) are dropped, so the rest of the shader
-// still runs.
+// those pixels' colours. Field layout per Ryujinx's InstDecoders (InstSustB, InstSuredB): Rd data, Ra.. x, y (, layer),
+// bit 20 component mask or data type, 23 x in bytes (SURED.B), 24 the reduction, 33 dimensions, 39 the handle, 49 out of
+// bounds (0: ignored, 2: trap). The ones not used there (other masks, types, dimensions, stages, Metal) are dropped, so
+// the rest of the shader still runs.
 static void emit_image(Ctx *c, uint64_t w, uint32_t pc, bool red) {
     int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8), dim = (int)bits(w, 33, 3), op = (int)bits(w, 24, 3);
     static const char *const ops[8] = {"Add", "Min", "Max", NULL, NULL, "And", "Or", "Xor"};
-    bool ok = c->glsl && maxwell_image_stores && c->stage == STAGE_FRAGMENT && (dim == 3 || dim == 4) && bits(w, 49, 2) != 1 && a != RZ &&
+    bool ok = c->glsl && maxwell_image_stores && c->stage == STAGE_FRAGMENT && (dim == 3 || dim == 4) && !bits(w, 49, 1) && a != RZ &&
               (red ? !bits(w, 23, 1) && ops[op] && !bits(w, 20, 3) : bits(w, 20, 4) == 15);
     int slot = ok ? image_slot(c, (int)bits(w, 39, 8), w, pc) : -1, k = 0;
     while (k < c->info->nimg && c->info->img[k] != slot) k++;

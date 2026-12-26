@@ -7429,7 +7429,14 @@ static void store_copy(TexBackend *from, TexBackend *to) {
     rec_CmdCopyImage(cb, from->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
 }
 
-static void store_begin(const ShaderInfo *fi) {
+static void store_end(void) {
+    vk_end_pass();
+    for (int i = 0; i < nstore; i++) if (store_img[i].own) store_copy(store_img[i].b, store_img[i].own);
+    nstore = 0;
+    store_pass = false;
+}
+
+static bool store_begin(const ShaderInfo *fi) {  // false: not even the stand-in could be made (no memory), nothing to draw with
     vk_end_pass();
     store_pass = !(st.rt.depth && (st.ds[0] || st.ds[3]));  // (depth, stencil test)
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) store_pass = false;
@@ -7444,6 +7451,8 @@ static void store_begin(const ShaderInfo *fi) {
         TexBackend *b = t ? vk_store_image(t) : NULL, *own = t ? t->backend : NULL;
         memset(&store_img[i], 0, sizeof store_img[i]);
         store_img[i].view = vk_store_view(b);
+        if (!store_img[i].view && b) store_img[i].view = vk_store_view(b = NULL);
+        if (!store_img[i].view) { nstore = i; store_end(); return false; }
         if (!b) {
             static int nlog;
             if (nlog++ < 8) LOG("[vk] an image a shader writes can't be written (fs %llx, slot %d, %ux%u fmt %#x): dropped\n",
@@ -7460,13 +7469,7 @@ static void store_begin(const ShaderInfo *fi) {
         store_img[i].row[0] = (float)b->width, store_img[i].row[1] = (float)b->height, store_img[i].row[2] = (float)b->layers;
         store_img[i].row[3] = b != own ? IMG_R11G11B10F : IMG_RAW32;
     }
-}
-
-static void store_end(void) {
-    vk_end_pass();
-    for (int i = 0; i < nstore; i++) if (store_img[i].own) store_copy(store_img[i].b, store_img[i].own);
-    nstore = 0;
-    store_pass = false;
+    return true;
 }
 
 // Writes the descriptor set of one stage. gx..gz: compute group counts (driver constants).
@@ -9465,7 +9468,7 @@ static void draw_(CmdRec *r, bool indexed) {
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
-    if (pr->fi->nimg) store_begin(pr->fi);  // (it writes images by handle: a pass of its own)
+    if (pr->fi->nimg && !store_begin(pr->fi)) return;  // (it writes images by handle: a pass of its own)
     bool lighting = gtao_is_lighting(pr);
     bool lit_ours = false;  // (the lighting has something of ours to read)
     if (lighting) gtao_before_lighting(pr), contact_before_lighting(pr), lit_ours = lit_inputs(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
