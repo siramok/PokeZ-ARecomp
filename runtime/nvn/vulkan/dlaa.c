@@ -707,7 +707,7 @@ int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) {
     NgxParam *p = G.params;
     reap();
     if (G.feat && (G.w != f->w || G.h != f->h || G.rw != f->rw || G.rh != f->rh)) retire_handle(G.feat, G.used), G.feat = NULL;
-    bool first = !G.feat || f->reset || G.at + 1 != f->frame;
+    bool first = !G.feat || f->reset || (G.at + 1 != f->frame && G.at != f->frame);  // (the same frame again: framegen.c dlss_make)
     if (!G.feat) {
         p_setu(p, "CreationNodeMask", 1);
         p_setu(p, "VisibilityNodeMask", 1);

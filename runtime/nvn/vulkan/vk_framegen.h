@@ -62,9 +62,11 @@ typedef struct {
     VkImageView depth;              // the scene's, read at once: the top-left w x h
     struct TexBackend *mv, *mv_dlss;  // to the last frame, in pixels, RG16F of w x h: the built-in engine's, read at once, and
                                     // DLSS's, read when the picture is shown
+    struct TexBackend *bend;        // what the picture DLSS gets is moved by, in its pixels, RG16F of a few values (exec.c fg_turn), or NULL
     uint32_t w, h, ow, oh;          // the scene's size, and how much of the shown image it fills
     const float *vp;                // the camera (VkDlssgFrame)
     float to_prev[16], to_cur[16], jx, jy;
+    float way[25][2];               // with bend: how far that is at 25 far places, 5 x 5 across the picture
     bool reset;
 } VkFgMotion;
 void vk_fg_motion(const VkFgMotion *m);

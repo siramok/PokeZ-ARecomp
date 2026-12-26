@@ -43,7 +43,7 @@ bool vk_camera_cut(uint64_t frame);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 
 // (in the order of init's table)
-enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_PICK, P_SYNTH, P_HUD, P_DEPTH, P_MOTION, P_CARRY, P_NEAR, P_N };
+enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_PICK, P_SYNTH, P_HUD, P_DEPTH, P_MOTION, P_CARRY, P_NEAR, P_BEND, P_N };
 enum { N_IN = 7 };                 // the pictures a pass can read: bindings 0 to 4, 6 and 7 (5: the one it writes)
 static struct {
     bool tried, ok;
@@ -56,7 +56,8 @@ static struct {
     int cur;
     TexBackend pick;               // for each 2x2 pixels of the search: the vector that fits a made frame there
     TexBackend flow[6], gen[FG_MAX - 1], bare[FG_MAX - 1];  // the vectors; the made frames; them without the HUD (HDR)
-    TexBackend depth, motion[2];   // (vk_fg_motion; the last frame's motion and this one's, mo.at)
+    TexBackend depth[2], motion[2];  // (vk_fg_motion; the last frame's and this one's, mo.z and mo.at)
+    TexBackend bent, still;        // the picture DLSS gets while the camera turns (VkFgMotion.bend); a motion of none
     TexBackend carry, near;        // for each 8x8 of motion's pixels: the nearest that comes there in a made frame (fg_carry)
     VkQueryPool qp;
     uint32_t q_i;
@@ -111,7 +112,8 @@ static bool init(void) {
         {"fg_flow.comp", fg_flow_glsl, level[2]}, {"fg_median.comp", fg_median_glsl, NULL}, {"fg_spread.comp", fg_spread_glsl, NULL},
         {"fg_pick.comp", fg_pick_glsl, NULL}, {"fg_synth.comp", fg_synth_glsl, NULL},
         {"fg_hud.comp", fg_hud_glsl, NULL}, {"fg_depth.comp", fg_depth_glsl, NULL},
-        {"fg_motion.comp", fg_motion_glsl, NULL}, {"fg_carry.comp", fg_carry_glsl, NULL}, {"fg_near.comp", fg_near_glsl, NULL}};
+        {"fg_motion.comp", fg_motion_glsl, NULL}, {"fg_carry.comp", fg_carry_glsl, NULL}, {"fg_near.comp", fg_near_glsl, NULL},
+        {"fg_bend.comp", fg_bend_glsl, NULL}};
     VkSpecializationMapEntry me[7];
     for (uint32_t i = 0; i < 7; i++) me[i] = (VkSpecializationMapEntry){i, i * 4, 4};
     for (int i = 0; i < P_N; i++) {
@@ -186,7 +188,8 @@ static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[N_IN], Te
                                           [P_PICK] = "frame generation: the vectors that fit",
                                           [P_SYNTH] = "frame generation: the made picture", [P_HUD] = "frame generation: the HUD over it",
                                           [P_DEPTH] = "frame generation: depth", [P_MOTION] = "frame generation: the game's motion",
-                                          [P_CARRY] = "frame generation: the motion carried on", [P_NEAR] = "frame generation: the nearest of it"};
+                                          [P_CARRY] = "frame generation: the motion carried on", [P_NEAR] = "frame generation: the nearest of it",
+                                          [P_BEND] = "frame generation: the picture along the camera's turn"};
     vk_gpuprof_mark(cb, what[p]);
     VkDescriptorSet set = vk_alloc_set(F.dsl);
     VkSampler lin = vk_default_sampler(p != P_NEAR);  // (whole numbers, as in F.carry, can't be filtered)
@@ -231,9 +234,11 @@ typedef struct {
     uint32_t w, h;
     int count;
     TexBackend *out[FG_MAX - 1];
+    bool hud;                      // b has its HUD: there was no picture without it
 } FgJob;
 
-static struct { VkFgMotion m; float vp[16]; bool have, had; int at; } mo;  // (this frame's vk_fg_motion; its depth is F.depth; had: and the last one's)
+// (this frame's vk_fg_motion; had: and the last one's, whose camera and jitter are vp0, jx0, jy0)
+static struct { VkFgMotion m; float vp[16], vp0[16], jx0, jy0; bool have, had; int at, z; } mo;
 static bool only_engine(const char *name) { return !ENV("LARECOMP_FG_ENGINE") || !strcmp(ENV("LARECOMP_FG_ENGINE"), name); }
 bool vk_fg_dlss(int n) {
     return n > 1 && g_settings.fg_engine != FG_ENGINE_BUILTIN && n - 1 <= vk_dlssg_most() && only_engine("dlss");
@@ -247,36 +252,73 @@ bool vk_fg_wants_motion(void) {
 void vk_fg_motion(const VkFgMotion *m) {
     const bool had = mo.have && mo.m.frame + 1 == m->frame && mo.m.w == m->w && mo.m.h == m->h;
     mo.have = false, mo.at ^= 1;
-    if (!init() || !image(&F.depth, VK_FORMAT_R32_SFLOAT, m->w, m->h) || !image(&F.motion[mo.at], VK_FORMAT_R16G16B16A16_SFLOAT, m->w, m->h)) return;
+    if (vk_fg_n() == 2) mo.z ^= 1;     // (3x and 4x never need the last one's depth: dlss_make)
+    if (!init() || !image(&F.depth[mo.z], VK_FORMAT_R32_SFLOAT, m->w, m->h) || !image(&F.motion[mo.at], VK_FORMAT_R16G16B16A16_SFLOAT, m->w, m->h)) return;
     static const int none[4] = {0};
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
-    if (vk_fg_dlss(vk_fg_n())) pass_views(cb, P_DEPTH, (VkImageView[N_IN]){m->depth}, &F.depth, none);
+    if (vk_fg_dlss(vk_fg_n())) pass_views(cb, P_DEPTH, (VkImageView[N_IN]){m->depth}, &F.depth[mo.z], none);
     const float to[4] = {(float)m->ow / (float)m->w * (had ? 1 : -1), (float)m->oh / (float)m->h, m->jx, m->jy};
     pass_views(cb, P_MOTION, (VkImageView[N_IN]){view(m->mv), m->depth, had ? view(&F.motion[mo.at ^ 1]) : VK_NULL_HANDLE}, &F.motion[mo.at], to);
+    memcpy(mo.vp0, mo.vp, sizeof mo.vp0), mo.jx0 = mo.m.jx, mo.jy0 = mo.m.jy;
     mo.m = *m, memcpy(mo.vp, m->vp, sizeof mo.vp), mo.m.vp = mo.vp;
     mo.have = true, mo.had = had;
 }
 
 static VkNgxPic ngx(TexBackend *b) { return (VkNgxPic){b->image, view(b)}; }
+static int dlss_run(VkCommandBuffer cb, const VkDlssgFrame *f) {  // vk_dlssg_record's answer
+    VkCommandBuffer sec = vk_fg_cmd();
+    int r = vk_dlssg_record(sec, f);
+    VK_CHECK(vkEndCommandBuffer(sec));
+    if (r < 0) return r;               // (sec isn't run)
+    vk_full_barrier(cb);
+    vk_gpuprof_mark(cb, "DLSS Frame Generation");
+    rec_CmdExecuteCommands(cb, 1, &sec);
+    vk_full_barrier(cb);
+    return r;
+}
 static bool dlss_make(VkCommandBuffer cb, const FgJob *j) {
     const VkFgMotion *m = &mo.m;
     // (the scene must fill the picture: with Dynamic resolution or in handheld mode it is a part of a larger image)
     if (!vk_fg_dlss(j->count + 1) || !mo.have || m->frame != j->frame || m->ow != j->w || m->oh != j->h ||
         raw(j->b->format) != VK_FORMAT_R8G8B8A8_UNORM)
         return false;
-    VkDlssgFrame f = {.frame = j->frame, .shown = ngx(j->shown ? j->shown : j->b), .depth = ngx(&F.depth), .mv = ngx(m->mv_dlss), .count = j->count,
+    VkDlssgFrame f = {.frame = j->frame, .shown = ngx(j->shown ? j->shown : j->b), .depth = ngx(&F.depth[mo.z]), .mv = ngx(m->mv_dlss), .count = j->count,
                       .w = j->w, .h = j->h, .rw = m->w, .rh = m->h, .vp = m->vp, .to_prev = m->to_prev, .to_cur = m->to_cur, .jx = m->jx, .jy = m->jy,
                       .reset = m->reset || !j->a};
     if (j->shown) f.hudless = ngx(j->b);
+    static const int none[4] = {0};
     for (int k = 0; k < j->count; k++) f.out[k] = ngx(j->out[k]);
-    VkCommandBuffer sec = vk_fg_cmd();
-    int r = vk_dlssg_record(sec, &f);
-    VK_CHECK(vkEndCommandBuffer(sec));
-    if (r < 0) return false;           // (sec isn't run)
-    vk_full_barrier(cb);
-    rec_CmdExecuteCommands(cb, 1, &sec);
-    vk_full_barrier(cb);
+    const bool bend = m->bend && !j->hud && !j->shown && image(&F.bent, VK_FORMAT_R8G8B8A8_UNORM, j->w, j->h);
+    static float given[25][2];         // the way of the last picture as DLSS has it
+    float off = 0, most = 0;
+    for (int i = 0; i < 25; i++) {
+        const float x = bend ? m->way[i][0] : 0, y = bend ? m->way[i][1] : 0;
+        most = fmaxf(most, fmaxf(hypotf(x, y), hypotf(given[i][0], given[i][1])));
+        off = fmaxf(off, hypotf(x - given[i][0], y - given[i][1])), given[i][0] = x, given[i][1] = y;
+    }
+    // The camera started or stopped turning, or turns much faster or slower than before: DLSS has the last picture moved for
+    // the turn it was in, and the made frame would lie beside its place. So DLSS gets that picture once more, moved as this
+    // one and with no motion; what it makes of the two is written over. (Its history started again instead: the next frames
+    // were worse. Half the way's length and more: with uneven frame times it isn't done, as it takes DLSS's time again.) The
+    // made frame after a stop, off by over 24 of 255 against the real one, at 60 real frames a second (30): without it
+    // 0.05 -> 0.11 % (0.12 -> 1.04), with it 0.05 (0.12); while running 0.46 -> 0.51 (0.74 -> 1.82), with it 0.48 (0.82)
+    const TexBackend *z = &F.depth[mo.z ^ 1];
+    if (off > 0.25f + most / 2 && j->count == 1 && !f.reset && mo.had && z->image && z->width == m->w && z->height == m->h &&
+        image_for(&F.still, VK_FORMAT_R16G16_SFLOAT, m->w, m->h, VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+        static const VkClearColorValue zero = {{0}};
+        static const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        static const float same[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        rec_CmdClearColorImage(cb, F.still.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+        VkDlssgFrame a = f;
+        a.frame--, a.shown = ngx(j->a), a.depth = ngx(&F.depth[mo.z ^ 1]), a.mv = ngx(&F.still);
+        a.vp = mo.vp0, a.to_prev = a.to_cur = same, a.jx = mo.jx0, a.jy = mo.jy0;
+        if (bend) pass(cb, P_BEND, (TexBackend *[N_IN]){j->a, m->bend}, &F.bent, none), a.shown = ngx(&F.bent);
+        if (dlss_run(cb, &a) < 0) return false;
+    }
+    if (bend) pass(cb, P_BEND, (TexBackend *[N_IN]){j->b, m->bend}, &F.bent, none), f.shown = ngx(&F.bent);
+    int r = dlss_run(cb, &f);
+    if (r < 0) return false;
     if (r > 0) last.luma = false;      // (flow_make's levels are of an older picture now)
     return r > 0;
 }
@@ -429,7 +471,7 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
     int count = 0;
     last.bare = false;
     if (usable || vk_fg_dlss(n)) {
-        FgJob j = {frame, usable ? ls : NULL, scene ? scene : b, test == 3 && scene ? b : NULL, b->width, b->height, n - 1, {0}};
+        FgJob j = {frame, usable ? ls : NULL, scene ? scene : b, test == 3 && scene ? b : NULL, b->width, b->height, n - 1, {0}, !scene};
         bool ok = true;
         for (int k = 0; k < n - 1; k++) {
             ok = ok && image(&F.gen[k], VK_FORMAT_R8G8B8A8_UNORM, j.w, j.h);
