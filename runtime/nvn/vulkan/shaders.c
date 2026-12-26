@@ -486,6 +486,66 @@ static const char *builtin_src(const char *name, int *stage) {
                "  mv = cam + o * k;\n"
                "}\n";
     }
+    // How far beside the middle of its vector what lies here in a made frame is seen halfway through the camera's motion, in
+    // pixels of the shown picture (exec.c fg_turn says why): the mean of 4 x 4 places. What stays where it is while the camera
+    // turns has no such way, and what moves by itself less, by the square. And there is none as far as it could as well come
+    // from the camera's distance to the player changing unevenly, as it does while the camera tilts and where a wall pushes it
+    // (unsure: twice what an even change does to a point, by its place in the picture and its depth). Where a character is
+    // (stencil 0x30-0x3F), such as the player the camera follows, this value and those around it go by the least there: they
+    // reach into its outline
+    if (!strcmp(name, "fg_turn.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D motion;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D dep;\n"
+               "layout(set = 0, binding = 2) uniform usampler2D sten;\n"
+               "layout(set = 0, binding = 3) uniform U { mat4 to_prev, to_half; vec4 jit, px, turn; } u;\n"  // (px: shown pixels to one here, this image's size; turn: how much of it, fg_halfway's lens)
+               "layout(location = 0) out vec2 way;\n"
+               "vec4 at(ivec2 i) {\n"
+               "  vec2 uv = (vec2(i) + 0.5 - u.jit.xy) * u.jit.zw;\n"
+               "  return vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(texelFetch(dep, i, 0).r, 1e-7), 1.0);\n"
+               "}\n"
+               "vec2 to(vec4 p, vec4 c) { return (c.xy / c.w - p.xy) * vec2(0.5, -0.5) / u.jit.zw; }\n"  // (in the motion's pixels)
+               "float with(vec2 v, vec2 cam, vec2 way, vec4 p) {\n"  // (1: it moves as the camera makes it, 0: not at all)
+               "  float k = clamp(dot(v, cam) / (dot(cam, cam) + 1e-6), 0.0, 1.0), z = u.turn.z / (p.z - u.turn.y);\n"
+               "  float unsure = length(p.xy * 0.5 / u.jit.zw) * u.turn.w / (z * z);\n"
+               "  return k * k * clamp(1.0 - unsure / max(length(way), 1e-6), 0.0, 1.0);\n"
+               "}\n"
+               "vec2 beside(vec2 o) {\n"
+               "  ivec2 hi = textureSize(motion, 0) - 1, i;\n"
+               "  vec2 v = texelFetch(motion, clamp(ivec2(floor(o)), ivec2(0), hi), 0).xy;\n"
+               "  for (int k = 0; k < 3; k++) {\n"  // (what comes to lie here halfway)
+               "    i = clamp(ivec2(floor(o - v * 0.5)), ivec2(0), hi);\n"
+               "    if (k < 2) v = texelFetch(motion, i, 0).xy;\n"
+               "  }\n"
+               "  v = texelFetch(motion, i, 0).xy;\n"
+               "  vec4 p = at(i), a = u.to_prev * p, b = u.to_half * p;\n"
+               "  if (!(a.w > 0.0 && b.w > 0.0)) return vec2(0.0);\n"  // (behind a camera)
+               "  vec2 cam = to(p, a), way = to(p, b) - cam * 0.5;\n"
+               "  return way * with(v, cam, way, p);\n"
+               "}\n"
+               "void main() {\n"
+               "  way = vec2(0.0);\n"
+               "  for (int y = 0; y < 4; y++)\n"
+               "    for (int x = 0; x < 4; x++) way += beside((floor(gl_FragCoord.xy) + (vec2(x, y) + 0.5) / 4.0) / u.px.zw / u.jit.zw);\n"
+               "  way *= u.px.xy / 16.0;\n"
+               "  if (dot(way, way) < 1e-6) { way = vec2(0.0); return; }\n"  // (less than a thousandth of a pixel)
+               "  float least = 1.0;\n"
+               "  ivec2 hi = textureSize(motion, 0) - 1;\n"
+               "  for (int y = -4; y < 8; y++)\n"  // (this value's part of the picture and the 8 around it, 4 x 4 places in each)
+               "    for (int x = -4; x < 8; x++) {\n"
+               "      ivec2 i = clamp(ivec2((floor(gl_FragCoord.xy) + (vec2(x, y) + 0.5) / 4.0) / u.px.zw / u.jit.zw), ivec2(0), hi);\n"
+               "      if ((texelFetch(sten, i, 0).r & 0xF0u) != 0x30u) continue;\n"
+               "      vec4 p = at(i), a = u.to_prev * p, b = u.to_half * p;\n"
+               "      if (!(a.w > 0.0 && b.w > 0.0)) continue;\n"
+               "      vec2 cam = to(p, a);\n"
+               "      least = min(least, with(texelFetch(motion, i, 0).xy, cam, to(p, b) - cam * 0.5, p));\n"
+               "    }\n"
+               "  way *= least;\n"
+               "  float l = length(way);\n"
+               "  way = !(l < 1e4) ? vec2(0.0) : way * (min(1.0, 8.0 / max(l, 1e-6)) * u.turn.x);\n"  // (not a number: none)
+               "}\n";
+    }
     // DLAA for the clothing screen's character (exec.c pv_resolve), before DLSS: its motion vectors as fsr2_mv's, through
     // the character's own transform (camera x its model matrix: the camera stays, the model turns), none where nothing
     // was drawn (alpha 0); and its alpha as a grey picture, resolved by a DLSS feature of its own.
