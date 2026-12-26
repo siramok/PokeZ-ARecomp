@@ -18,6 +18,7 @@
 #else
 #include <sys/stat.h>  // mkdir
 #endif
+#include <ctype.h>
 #include <dirent.h>
 #include <math.h>
 #include <pthread.h>
@@ -33,6 +34,7 @@ __thread uint64_t maxwell_gmem_base, maxwell_gmem_size;
 __thread uint32_t maxwell_gmem_chunk_shift;  // 0: one buffer for the whole heap (GLSL; shader.h)
 bool maxwell_gmem_lazy;
 bool maxwell_flat_default = true;
+bool maxwell_tint = true;  // (shader.h)
 // (exec.c's compute sweep, #315) translate compute loads / stores / atomics on the heap only, without the device-local
 // copy of the storage buffers (gfast / gfind): one of the variants a slow compute shader is timed in. Set under
 // translate_lock; part of the translation cache key.
@@ -163,6 +165,9 @@ typedef struct {
     bool brx_unknown;
     bool full_quads;  // (a fragment shader with the game's own derivatives, written as quad swaps: quad_control_on)
     bool quad_lockstep;  // (such a shader with branches: its quad's pixels step the pc state machine together - quad_lockstep)
+    // (track_w) registers with the position's w (1) or 1 / w (2): set in this block / before any branch
+    uint8_t w_block[256], w_entry[256];
+    bool w_flow, w_back;  // (a branch or a label was passed; the program has a branch back)
 } Ctx;
 
 static uint64_t bits(uint64_t w, int lo, int n) { return (w >> lo) & ((n == 64) ? ~0ull : ((1ull << n) - 1)); }
@@ -355,6 +360,8 @@ static void attr_load(Ctx *c, int dst, uint32_t addr, const char *idx) {
                 // pass value times a register - usually w (from the pass of position w: Metal's attr again), but a
                 // shader may pass its own (the Mysterious Woods mist: 1/(v4.w * pos.w), a projective screen lookup)
                 if (c->ipa_mode == 0) sprintf(e, "as_type<uint>(in.v%d[%d] * in.pos.w)", a, comp);
+                else if (c->ipa_mode == 1 && c->ipa_mul != RZ && c->glsl && !c->w_back &&
+                         (c->w_block[c->ipa_mul] == 2 || c->w_entry[c->ipa_mul] == 2)) sprintf(e, "as_type<uint>(in.v%d[%d])", a, comp);
                 else if (c->ipa_mode == 1 && c->ipa_mul != RZ) {
                     char mb[16];
                     sprintf(e, "as_type<uint>(in.v%d[%d] * in.pos.w * as_type<float>(%s))", a, comp, reg(c, c->ipa_mul, mb));
@@ -415,7 +422,7 @@ static const char *hsrc(Ctx *c, const char *v, int swz, bool neg, bool abs_, cha
 
 static void hstore(Ctx *c, int d, const char *expr, int merge, bool sat) {
     char t[2048], e[1700];
-    if (sat) sprintf(e, "saturate(%s)", expr); else strcpy(e, expr);
+    if (sat) sprintf(e, "saturate%s(%s)", c->glsl && c->stage != STAGE_COMPUTE ? "2" : "", expr); else strcpy(e, expr);
     if (d == RZ) return;
     c->reg_used[d] = 1;
     sprintf(t, "hpack(%s, %du, r%d)", e, merge, d);
@@ -2394,7 +2401,30 @@ static const char glsl_prelude[] =
     "#extension GL_KHR_shader_subgroup_quad : require\n"
     "#extension GL_EXT_texture_shadow_lod : require\n"
     "#extension GL_ARB_shader_viewport_layer_array : enable\n"
-    "#define cbr(cb, off) cb[min((off) >> 4, uint(cb.length() - 1))][((off) >> 2) & 3u]\n"
+    "#define cbr(cb, off) cb[min((off) >> 4, uint(cb.length() - 1))][((off) >> 2) & 3u]\n";
+// The bit casts and the float minimum / maximum / saturate (MSL's rules: saturate(NaN) = 0, fmin / fmax return the operand
+// that is a number). A vertex or fragment shader declares them as the SPIR-V instructions they are: as functions each use
+// was a call with a copy of its operands, and the NaN rules two tests and a choice around a minimum that has them built in
+// (NMin, NMax, NClamp). Half the SPIR-V, and less machine code. Compute shaders keep the functions.
+static const char glsl_casts_ops[] =
+    "spirv_instruction(id = 124) uint as_u(float x);\n"  // (OpBitcast)
+    "spirv_instruction(id = 124) uint as_u(int x);\n"
+    "spirv_instruction(id = 83) uint as_u(uint x);\n"  // (OpCopyObject)
+    "spirv_instruction(id = 124) float as_f(uint x);\n"
+    "spirv_instruction(id = 124) float as_f(int x);\n"
+    "spirv_instruction(id = 83) float as_f(float x);\n"
+    "spirv_instruction(id = 124) int as_i(uint x);\n"
+    "spirv_instruction(id = 124) int as_i(float x);\n"
+    "spirv_instruction(id = 124) vec4 stc(uvec4 v);\n"
+    "spirv_instruction(id = 124) vec4 itc(ivec4 v);\n";
+static const char glsl_nan_ops[] =
+    "spirv_instruction(set = \"GLSL.std.450\", id = 79) float fmin(float a, float b);\n"
+    "spirv_instruction(set = \"GLSL.std.450\", id = 80) float fmax(float a, float b);\n"
+    "spirv_instruction(set = \"GLSL.std.450\", id = 81) float nclamp_(float x, float lo, float hi);\n"
+    "spirv_instruction(set = \"GLSL.std.450\", id = 81) vec2 nclamp_(vec2 x, vec2 lo, vec2 hi);\n"
+    "#define saturate(x) nclamp_(x, 0.0f, 1.0f)\n"
+    "#define saturate2(x) nclamp_(x, vec2(0.0f), vec2(1.0f))\n";
+static const char glsl_casts[] =
     "uint as_u(float x) { return floatBitsToUint(x); }\n"
     "vec4 stc(uvec4 v) { return uintBitsToFloat(v); }\n"
     "vec4 itc(ivec4 v) { return intBitsToFloat(v); }\n"
@@ -2404,16 +2434,18 @@ static const char glsl_prelude[] =
     "float as_f(int x) { return intBitsToFloat(x); }\n"
     "float as_f(float x) { return x; }\n"
     "int as_i(uint x) { return int(x); }\n"
-    "int as_i(float x) { return floatBitsToInt(x); }\n"
-    "int sx8(uint v) { return bitfieldExtract(int(v), 0, 8); }\n"
-    "int sx8(int v) { return bitfieldExtract(v, 0, 8); }\n"
-    "int sx16(uint v) { return bitfieldExtract(int(v), 0, 16); }\n"
-    "int sx16(int v) { return bitfieldExtract(v, 0, 16); }\n"
-    // MSL semantics: saturate(NaN) = 0, fmin/fmax return the non-NaN operand
+    "int as_i(float x) { return floatBitsToInt(x); }\n";
+static const char glsl_nan[] =
     "float saturate(float x) { return isnan(x) ? 0.0f : clamp(x, 0.0f, 1.0f); }\n"
     "vec2 saturate(vec2 x) { return vec2(saturate(x.x), saturate(x.y)); }\n"
     "float fmin(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : min(a, b)); }\n"
-    "float fmax(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : max(a, b)); }\n"
+    "float fmax(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : max(a, b)); }\n";
+static const char glsl_prelude_int[] =
+    "int sx8(uint v) { return bitfieldExtract(int(v), 0, 8); }\n"
+    "int sx8(int v) { return bitfieldExtract(v, 0, 8); }\n"
+    "int sx16(uint v) { return bitfieldExtract(int(v), 0, 16); }\n"
+    "int sx16(int v) { return bitfieldExtract(v, 0, 16); }\n";
+static const char glsl_prelude_rest[] =
     // Maxwell's warps are 32 lanes. A subgroup of 64 (AMD's GCN / Vega GPUs always, any GPU whose driver picks it) holds
     // two of them: lane, ballot, vote and shuffle work on each 32-lane half as on a warp. gl_SubgroupSize is a
     // constant to the driver's compiler: with 32-lane subgroups only the plain subgroup operation is left.
@@ -2500,9 +2532,9 @@ static bool glsl_early_tests(const Ctx *c) {
 // loop, with the SSY / PBK reconvergence stacks as 16 shifted variables each: drivers compile that poorly (Pokémon Z-A's
 // deferred lighting pass took 5.2 ms of an RTX 4060 at 2x; written as plain code, 1.7 ms). When every branch goes
 // forward, the stacks are resolved here, at translation time (each SYNC / BRK gets the one target every path to it
-// agrees on), and the dispatcher becomes straight-line code: one variable, tgt, holds the address being skipped to
-// (0: running); each run of code is guarded by tgt == 0, each branch target clears it on arrival. An EXIT, or a computed
-// branch to an address that isn't a target, leaves it set to the end. Anything else (loops: a backward branch, PCNT /
+// agrees on), and the dispatcher becomes nested blocks (nest_emit) or straight-line code: one variable, tgt, holds the
+// address being skipped to (0: running); each run of code is guarded by tgt == 0, each branch target clears it on
+// arrival. An EXIT, or a computed branch to an address that isn't a target, leaves it set to the end. Anything else (loops: a backward branch, PCNT /
 // CONT, stacks that differ between paths, an unknown jump table) keeps the state machine. LARECOMP_SHADER_FLAT=0: off.
 // The input is the body after glsl_rewrite(); the patterns are the ones emit_insn() writes.
 typedef struct { int kind; uint32_t arg; int guard; size_t line; } FlatTok;  // guard: line index of its `if (..) {`, or -1
@@ -2539,8 +2571,158 @@ static bool flat_fail(const char *why) {
     return false;
 }
 
-// body -> *out (the straight-line form, without the tgt declaration); false: keep the state machine
+// The same tokens as nested if / else blocks and loops, the way the game's shaders were written: a branch forward skips
+// the block up to its target, a branch back is a loop's `continue`. The flat form asks tgt before every run of code and
+// keeps every register alive through all of them; the drivers' compilers know what to do with blocks (Pokémon Z-A's
+// fragment shaders: a third of the machine code on NVIDIA, together with the prelude's instructions above). A branch that
+// leaves the block it stands in sets a flag (f_<token>), asked once after each block it leaves, up to its target.
+// Not possible (glsl_flatten then takes the flat form, or the state machine for a loop): a loop entered in its middle, one
+// that crosses another block, jump tables in loops.
+typedef struct { int n; uint32_t v[70]; } Set;  // targets, by token (a jump table has up to 64)
+// end[k]: the token after the last branch back to label k (0: no loop starts there); lh, le: the loop being written, lesc:
+// the targets its `break`s go to
+typedef struct { const FlatTok *T; char **L; const uint32_t *res; size_t nt; Str *o; uint8_t *flag; Ctx *c; const char *why;
+                 size_t *end, lh, le; bool in_loop; Set *lesc; } Nest;
+static bool set_has(const Set *s, uint32_t x) { for (int i = 0; i < s->n; i++) if (s->v[i] == x) return true; return false; }
+static void set_add(Nest *N, Set *s, uint32_t x) {
+    if (set_has(s, x)) return;
+    if (s->n == 70) { N->why = "too many targets"; return; }
+    s->v[s->n++] = x;
+}
+static size_t nest_label(const Nest *N, uint32_t addr) {
+    for (size_t q = 0; q < N->nt; q++) if (N->T[q].kind == FT_LABEL && N->T[q].arg == addr) return q;
+    return N->nt;
+}
+// tokens [k, hi) -> text; pend: flags set before k and not asked yet; esc: gets the targets past hi. Returns whether the
+// end is reached by running off it.
+static bool nest_emit(Nest *N, size_t k, size_t hi, Set pend, Set *esc, int depth) {
+    if (depth > 64) { N->why = "nested too deep"; return true; }
+    for (;;) {
+        // (arrived at k: its own flags are done)
+        for (int i = 0; i < pend.n;) if (pend.v[i] <= k && pend.v[i] <= hi) pend.v[i] = pend.v[--pend.n]; else i++;
+        if (k >= hi) { for (int i = 0; i < pend.n; i++) if (pend.v[i] > hi) set_add(N, esc, pend.v[i]); return true; }
+        if (N->why) return true;
+        if (pend.n) {
+            int m = 0;
+            for (int i = 1; i < pend.n; i++) if (pend.v[i] > pend.v[m]) m = i;
+            uint32_t u = pend.v[m];
+            pend.v[m] = pend.v[--pend.n];
+            size_t e = u < hi ? u : hi;
+            Set e2 = {0};
+            sp(N->o, "  if (!f_%u) {\n", u);
+            bool ft = nest_emit(N, k, e, pend, &e2, depth + 1);
+            sp(N->o, "  }\n");
+            if (u > hi) set_add(N, esc, u);
+            if (u >= hi) { for (int i = 0; i < e2.n; i++) if (e2.v[i] > hi) set_add(N, esc, e2.v[i]); return ft || u == hi; }
+            k = u, pend = e2;
+            continue;
+        }
+        const FlatTok *t = &N->T[k];
+        if (t->kind == FT_LINE) { sp(N->o, "%s\n", N->L[t->line]); k++; continue; }
+        if (t->kind == FT_LABEL && N->end[k] && !(N->in_loop && N->lh == k)) {  // a loop: `break` past its end, `continue` to its start
+            size_t e = N->end[k];
+            if (e > hi) { N->why = "a loop across blocks"; return true; }
+            Nest I = *N;
+            Str b = {0};
+            Set out = {0}, none = {0}, inner = {0};
+            I.o = &b, I.in_loop = true, I.lh = k, I.le = e, I.lesc = &out, I.flag = calloc(N->nt + 1, 1);
+            bool ft = nest_emit(&I, k + 1, e, none, &inner, depth + 1);
+            if (I.why) N->why = I.why;
+            sp(N->o, "  for (uint g_%zu = 0u; g_%zu < %uu; g_%zu++) {\n", k, k, loop_guard(), k);
+            for (size_t q = 0; q <= N->nt; q++)
+                if (I.flag[q]) { N->flag[q] = 1; if (q > k && q < e) sp(N->o, "  f_%zu = false;\n", q); }
+            sp(N->o, "%s%s  }\n", b.buf ? b.buf : "", ft ? "  break;\n" : "");
+            free(b.buf), free(I.flag);
+            Set p2 = {0};
+            for (int i = 0; i < out.n; i++) {
+                if (N->in_loop && out.v[i] >= N->le) {  // (out of the loop around it too)
+                    sp(N->o, "  if (f_%u) break;\n", out.v[i]);
+                    set_add(N, N->lesc, out.v[i]);
+                } else if (out.v[i] > e) set_add(N, &p2, out.v[i]);
+            }
+            for (int i = 0; i < p2.n; i++) if (p2.v[i] > hi) set_add(N, esc, p2.v[i]);
+            k = e, pend = p2;
+            continue;
+        }
+        if (t->kind == FT_LABEL || t->kind == FT_PUSH_SSY || t->kind == FT_PUSH_PBK) { k++; continue; }
+        char g[160] = "", ng[170] = "";
+        if (t->guard >= 0) {
+            const char *l = strstr(N->L[t->guard], "if (") + 4, *e = strrchr(l, ')');
+            if (e - l >= 150) { N->why = "a long condition"; return true; }
+            snprintf(g, sizeof g, "%.*s", (int)(e - l), l);
+            if (g[0] == '!' && g[1] == 'p' && isdigit((unsigned char)g[2]) && !g[3]) strcpy(ng, g + 1); else snprintf(ng, sizeof ng, "!(%s)", g);
+        }
+        if (t->kind == FT_BRX) {  // (a jump table: a flag for each target, the end for anything else)
+            const char *a = strstr(N->L[t->line], "{ uint t = "), *e = strstr(a, "; pc = t; continue; }");
+            uint32_t at = (uint32_t)strtoul(a + 11, NULL, 10) - 8;
+            int b = -1;
+            for (int q = 0; q < N->c->nbrx; q++) if (N->c->brx_pc[q] == at) { b = q; break; }
+            Set ts = {0};
+            if (g[0]) sp(N->o, "  if (%s)", g);
+            sp(N->o, "    %.*s; bool n_ = true;", (int)(e - a), a);
+            for (int q = 0; q < N->c->brx_ntgt[b]; q++) {
+                size_t x = nest_label(N, N->c->brx_tgt[b][q]);
+                if (x == N->nt || x <= k || set_has(&ts, (uint32_t)x)) continue;
+                set_add(N, &ts, (uint32_t)x);
+                N->flag[x] = 1;
+                sp(N->o, " if (t == %uu) { f_%zu = true; n_ = false; }", N->c->brx_tgt[b][q], x);
+            }
+            sp(N->o, " if (n_) f_%zu = true; }\n", N->nt);
+            N->flag[N->nt] = 1, set_add(N, &ts, (uint32_t)N->nt);
+            k++, pend = ts;
+            continue;
+        }
+        size_t to = t->kind == FT_BRA ? nest_label(N, t->arg) : t->kind == FT_EXIT ? N->nt : N->res[k] ? nest_label(N, N->res[k]) : N->nt;
+        k++;
+        if (N->in_loop && (to == N->lh || to >= N->le)) {
+            if (to == N->lh) sp(N->o, g[0] ? "  if (%s) continue;\n" : "  continue;\n", g);
+            else {
+                N->flag[to] = 1, set_add(N, N->lesc, (uint32_t)to);
+                if (g[0]) sp(N->o, "  if (%s) { f_%zu = true; break; }\n", g, to); else sp(N->o, "  f_%zu = true; break;\n", to);
+            }
+            if (!g[0]) return false;
+            continue;
+        }
+        if (to < k) { N->why = "a branch back into another loop"; return true; }
+        if (!g[0]) {
+            if (to <= hi) { k = to; continue; }  // (what lies between is reached by nothing)
+            sp(N->o, "  f_%zu = true;\n", to);
+            N->flag[to] = 1, set_add(N, esc, (uint32_t)to);
+            return false;
+        }
+        Set none = {0}, e2 = {0};
+        if (to > hi) {
+            N->flag[to] = 1, set_add(N, esc, (uint32_t)to);
+            sp(N->o, "  if (%s) f_%zu = true; else {\n", g, to);
+            bool ft = nest_emit(N, k, hi, none, &e2, depth + 1);
+            sp(N->o, "  }\n");
+            for (int i = 0; i < e2.n; i++) set_add(N, esc, e2.v[i]);
+            return ft;
+        }
+        sp(N->o, "  if (%s) {\n", ng);
+        bool ft = nest_emit(N, k, to, none, &e2, depth + 1);
+        if (!ft && e2.n == 1 && e2.v[0] <= hi) {
+            uint32_t u = e2.v[0];
+            char last[40];
+            int n = snprintf(last, sizeof last, "  f_%u = true;\n", u);  // (its last word: the else says the same)
+            if (N->o->len >= (size_t)n && !strcmp(N->o->buf + N->o->len - n, last)) N->o->len -= (size_t)n, N->o->buf[N->o->len] = 0;
+            Set e3 = {0};
+            sp(N->o, "  } else {\n");
+            nest_emit(N, to, u, none, &e3, depth + 1);
+            sp(N->o, "  }\n");
+            k = u, pend = e3;
+            continue;
+        }
+        sp(N->o, "  }\n");
+        k = to, pend = e2;
+    }
+}
+
+// body -> *out (nested blocks or the straight-line form); false: keep the state machine
 static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
+    // (nested blocks for vertex and fragment shaders. Compute shaders keep the flat form, and shaders with the game's own
+    // derivatives (quad_lockstep) theirs: #74 #95 #144)
+    const bool nested = c->stage != STAGE_COMPUTE && !c->quad_lockstep;
     if (c->brx_unknown) return flat_fail("a computed branch without a known table");
     // lines
     size_t nl = 0, cap = 256;
@@ -2596,6 +2778,7 @@ static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
     St *S = ok ? calloc(nt + 1, sizeof *S) : NULL;
     uint32_t *res = ok ? calloc(nt + 1, sizeof *res) : NULL;  // a pop's resolved target (0: never reached)
     size_t *lab = NULL;  // token index of each label, by search
+    size_t *lend = NULL;  // (nested) loops: the token after the last branch back to this label
     typedef struct { size_t k; St st; } Work;
     size_t nw = 0, wcap = 64;
     Work *W = ok ? malloc(wcap * sizeof *W) : NULL;
@@ -2640,6 +2823,10 @@ static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
                 }
                 size_t tk;
                 LABEL_TOK(to, tk);
+                if (tk != (size_t)-1 && tk <= k && nested) {  // (a loop: nested blocks only)
+                    if (!lend) lend = calloc(nt + 1, sizeof *lend);
+                    if (lend[tk] < k + 1) lend[tk] = k + 1;
+                } else
                 if (tk == (size_t)-1 || tk <= k) { ok = false, why = "a backward branch (a loop)"; break; }
                 PUSH_WORK(tk, nx);
                 if (!cond) break;
@@ -2666,8 +2853,35 @@ static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
             }
         }
     }
+    bool done = false;  // (written as nested blocks)
+    if (ok && nested) {
+        Str b = {0};
+        Set none = {0}, esc = {0};
+        size_t *noloop = calloc(nt + 1, sizeof *noloop);
+        Nest N = {.T = T, .L = L, .res = res, .nt = nt, .o = &b, .flag = calloc(nt + 1, 1), .c = c, .end = lend ? lend : noloop};
+        for (size_t h = 0; lend && h < nt && !N.why; h++) {  // (only entered at the top)
+            if (!lend[h]) continue;
+            for (size_t k = 0; k < nt; k++) {
+                if (!S[k].seen || (k >= h && k < lend[h])) continue;
+                if (T[k].kind == FT_BRX) { N.why = "a loop and a jump table"; break; }
+                if (T[k].kind != FT_BRA && T[k].kind != FT_POP_SSY && T[k].kind != FT_POP_PBK) continue;
+                size_t to;
+                LABEL_TOK(T[k].kind == FT_BRA ? T[k].arg : res[k], to);
+                if (to != (size_t)-1 && to > h && to < lend[h]) { N.why = "a branch into a loop"; break; }
+            }
+        }
+        nest_emit(&N, 0, nt, none, &esc, 0);
+        if (!N.why) {
+            done = true;
+            for (size_t k = 0; k <= nt; k++) if (N.flag[k]) sp(out, "  bool f_%zu = false;\n", k);
+            sp(out, "%s", b.buf ? b.buf : "");
+        } else flat_fail(N.why);
+        free(N.flag), free(b.buf), free(noloop);
+    }
+    if (lend && !done && ok) ok = false, why = "a backward branch (a loop)";
     // emit: runs of code under `if (tgt == 0u)`, each label clearing tgt
-    if (ok) {
+    if (ok && !done) {
+        sp(out, "  uint tgt = 0u;  // (straight-line form: the address being skipped to, 0 running - glsl_flatten)\n");
         bool open = false;
 #define CLOSE() do { if (open) { sp(out, "  }\n"); open = false; } } while (0)
 #define OPEN() do { if (!open) { sp(out, "  if (tgt == 0u) {\n"); open = true; } } while (0)
@@ -2697,13 +2911,13 @@ static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
         CLOSE();
 #undef CLOSE
 #undef OPEN
-    } else {
+    } else if (!ok) {
         flat_fail(why);
     }
 #undef LABEL_TOK
 #undef PUSH_WORK
     for (size_t i = 0; i < nl; i++) free(L[i]);
-    free(L), free(T), free(S), free(res), free(W), free(lab);
+    free(L), free(T), free(S), free(res), free(W), free(lab), free(lend);
     return ok;
 }
 
@@ -2732,6 +2946,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     int set = stage == STAGE_FRAGMENT ? 1 : 0;
     Str s = {0};
     sp(&s, "#version 460\n");  // (the prelude's first line; an extension directive has to follow it)
+    if (stage != STAGE_COMPUTE) sp(&s, "#extension GL_EXT_spirv_intrinsics : require\n");
     if (c->full_quads) sp(&s, "#extension GL_EXT_shader_quad_control : require\n#extension GL_EXT_maximal_reconvergence : require\n");
     if (info->uses_gmem && maxwell_gmem_chunk_shift && (maxwell_gmem_lazy || cs_bda(c))) sp(&s, "#extension GL_EXT_buffer_reference : require\n");
     if (info->uses_gmem && cs_bda(c)) {  // (the base address and size in the driver constants: cb0 declared that far)
@@ -2739,7 +2954,9 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         if (c->cbuf_need[0] < GMEM_BDA_OFF / 16 + 1) c->cbuf_need[0] = GMEM_BDA_OFF / 16 + 1;
     }
     {   // (test) LARECOMP_WARP_FORCE_EMU=1: the 64-lane warp code even on 32-lane subgroups (it must change nothing there)
-        const char *pre = glsl_prelude + sizeof "#version 460\n" - 1;
+        const bool ops = stage != STAGE_COMPUTE;
+        const char *pre = glsl_prelude_rest;
+        sp(&s, "%s%s%s%s", glsl_prelude + sizeof "#version 460\n" - 1, ops ? glsl_casts_ops : glsl_casts, glsl_prelude_int, ops ? glsl_nan_ops : glsl_nan);
         static int force = -1;
         if (force < 0) force = getenv("LARECOMP_WARP_FORCE_EMU") && atoi(getenv("LARECOMP_WARP_FORCE_EMU"));
         const char *w = force ? strstr(pre, "gl_SubgroupSize == 32u") : NULL;
@@ -2902,7 +3119,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
            key && key->flip_x ? 66 : 65);  // ([65]: mirror mode's render target width)
         info->uses_rscale = true;
     }
-    bool tint = stage == STAGE_FRAGMENT && !dbg && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
+    bool tint = stage == STAGE_FRAGMENT && !dbg && maxwell_tint && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
     if (tint) {
         sp(&s, "layout(std140, set = %d, binding = 19) uniform Tint { vec4 ltint[4]; };\n", set);
         info->uses_tint = true;
@@ -2974,7 +3191,6 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     Str flat = {0};
     if (c->quad_lockstep) sp(&s, "  bool kill_ = false, waited_ = false;  // (KIL, once the quad is done: quad_lockstep)\n");
     if (any_branch && flat_on && !dbg && glsl_flatten(c, body.buf ? body.buf : "", &flat)) {
-        sp(&s, "  uint tgt = 0u;  // (straight-line form: the address being skipped to, 0 running - glsl_flatten)\n");
         sp(&s, "%s", flat.buf ? flat.buf : "");
         free(flat.buf);
     } else if (any_branch) {
@@ -3193,6 +3409,34 @@ static size_t code_end(const uint8_t *blob, const uint8_t *code, size_t max_size
     return end;
 }
 
+// Which registers hold the position's w and 1 / w, followed through the text each instruction became: a perspective input is
+// (attribute / w) x the register with 1 / w, which is the attribute as Vulkan interpolates it (attr_load). Known within a
+// block, or when set before the first branch and never again; not in a program with loops.
+static void track_w(Ctx *c, size_t at, uint64_t w) {
+    if (!c->body.buf || c->stage != STAGE_FRAGMENT) return;
+    const char *t = c->body.buf + at;
+    if (!strncmp(t, "    // pc ", 10) && strchr(t, '\n')) t = strchr(t, '\n') + 1;  // (LARECOMP_SAVE_MSL's note)
+    int d = -1, a = -1, n = 0, set = 0;
+    if (sscanf(t, "    r%d = as_type<uint>(in.pos[3]);%n", &d, &n) == 1 && n && t[n] == '\n' && !t[n + 1]) set = 1;
+    else if ((n = 0, sscanf(t, "    r%d = as_type<uint>((1.0f / as_type<float>(r%d)));%n", &d, &a, &n)) == 2 && n && t[n] == '\n' && !t[n + 1] &&
+             a >= 0 && a < 256 && (c->w_block[a] == 1 || c->w_entry[a] == 1)) set = 2;
+    for (const char *p = t; (p = strchr(p, 'r')); p++) {  // every register this instruction sets
+        if (p > t && (isalnum((unsigned char)p[-1]) || p[-1] == '_')) continue;
+        char *e;
+        if (!isdigit((unsigned char)p[1])) continue;
+        long r = strtol(p + 1, &e, 10);
+        while (*e == ' ') e++;
+        if (r < 0 || r > 255 || !((*e == '=' && e[1] != '=') || (*e && strchr("|&+-^", *e) && e[1] == '='))) continue;
+        c->w_block[r] = c->w_entry[r] = 0;
+    }
+    if (set) { c->w_block[d] = (uint8_t)set; if (!c->w_flow) c->w_entry[d] = (uint8_t)set; }
+    uint64_t top = w & 0xfff0000000000000ull;
+    if ((top >= 0xe240000000000000ull && top <= 0xe2b0000000000000ull && top != 0xe290000000000000ull && top != 0xe2a0000000000000ull) ||
+        top == 0xf0f0000000000000ull || top == 0xe340000000000000ull || top == 0xe350000000000000ull) {
+        if ((w & 0xfff8000000000000ull) != 0xf0f0000000000000ull) c->w_flow = true, memset(c->w_block, 0, sizeof c->w_block);
+    }
+}
+
 static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, const ShaderKey *key) {
     ShaderInfo *info = calloc(1, sizeof *info);
     info->stage = stage;
@@ -3225,6 +3469,7 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         if (is_flow) {
             int64_t t = norm_target((int64_t)pc + 8 + sbits(w, 20, 24));
             if (t >= 0 && (size_t)(t / 8) < end) label[t / 8] = 1;
+            if (t <= (int64_t)pc) c->w_back = true;
             any_branch = true;
         }
         if ((w & 0xfff0000000000000ull) == 0xe250000000000000ull) {  // BRX: its jump table's targets, else any instruction
@@ -3262,9 +3507,12 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         if (i % 4 == 0) continue;
         uint32_t pc = (uint32_t)(i * 8);
         if (any_branch && label[i]) sp(&c->body, "  case %uu:\n", pc);
+        if (any_branch && label[i] && i > 1) c->w_flow = true, memset(c->w_block, 0, sizeof c->w_block);
+        const size_t w_at = c->body.len;
         if (annotate) sp(&c->body, "    // pc %x: %016llx\n", pc, (unsigned long long)((const uint64_t *)code)[i]);
         emit_insn(c, ((const uint64_t *)code)[i], pc);
         light_tiles_fix(c, (const uint64_t *)code, end, pc);
+        if (c->glsl) track_w(c, w_at, ((const uint64_t *)code)[i]);
         if (dbg && pc == maxwell_dbg_pc) {
             int rr = maxwell_dbg_reg % 1000, half = maxwell_dbg_reg / 1000;  // +1000: low f16, +2000: high f16
             c->reg_used[rr] = 1;
@@ -3352,7 +3600,7 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     // Runtime highlight (e.g. golden unchecked pots): fragment shaders writing a float color target 0 get a
     // per-draw tint, float4 [0] = colour.rgb + strength, [1] = added glow.rgb (strength 0 = untouched; < 0: the
     // Cosmetics recolour, emit_recolour).
-    bool tint = stage == STAGE_FRAGMENT && !dbg && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
+    bool tint = stage == STAGE_FRAGMENT && !dbg && maxwell_tint && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
     if (tint) {
         sp(&args, ", constant float4 *ltint [[buffer(19)]]");
         info->uses_tint = true;
@@ -3526,7 +3774,7 @@ static uint64_t cache_key(const uint8_t *blob, size_t max_size, int stage, const
         if ((((const uint64_t *)code)[i] & 0xfff0000000000000ull) == 0xe250000000000000ull) return 0;  // BRX
     // (the straight-line switch is in the key: on and off translations of one shader differ, and a GPU that changes
     // the default - AMD - or a player's LARECOMP_SHADER_FLAT must not load the other form)
-    uint64_t v[7] = {(uint64_t)stage, max_size, maxwell_gmem_base, maxwell_gmem_size, (uint64_t)maxwell_flat_on() | (uint64_t)loop_guard() << 8 | (uint64_t)maxwell_guard_word << 32 | (uint64_t)maxwell_cs_no_gfast << 40 | (uint64_t)maxwell_cs_uniform_pc << 41 | (uint64_t)maxwell_gmem_bda << 42, (uint64_t)quad_on() + 2 + 16 * (uint64_t)quad_deriv() + 64 * (uint64_t)!maxwell_output_layer + 128 * (uint64_t)quad_control_on() + 256 * (uint64_t)quad_lockstep(), stage == STAGE_COMPUTE ? maxwell_shared_bytes : 0};
+    uint64_t v[8] = {(uint64_t)stage, (uint64_t)maxwell_tint, max_size, maxwell_gmem_base, maxwell_gmem_size, (uint64_t)maxwell_flat_on() | (uint64_t)loop_guard() << 8 | (uint64_t)maxwell_guard_word << 32 | (uint64_t)maxwell_cs_no_gfast << 40 | (uint64_t)maxwell_cs_uniform_pc << 41 | (uint64_t)maxwell_gmem_bda << 42, (uint64_t)quad_on() + 2 + 16 * (uint64_t)quad_deriv() + 64 * (uint64_t)!maxwell_output_layer + 128 * (uint64_t)quad_control_on() + 256 * (uint64_t)quad_lockstep(), stage == STAGE_COMPUTE ? maxwell_shared_bytes : 0};
     uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, cache_build, sizeof cache_build), v, sizeof v), key, sizeof *key);
     h = fnv(h, blob, (size_t)(code - blob) + end * 8);
     return h ? h : 1;
