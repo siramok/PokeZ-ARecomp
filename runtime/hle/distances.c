@@ -281,10 +281,12 @@ int distances_appear(void) { return g_live ? g_settings.appear_dist : g_popin_ap
 // In a street 105 MB of it are in use at the game's own distances, 171 at 3x; at the canal 233 at 3x. A buffer that no longer
 // fits gets a pool of its own from the game's general memory (0x74...), which the renderer's window onto the guest memory
 // doesn't cover: models draw broken over the whole picture, or not at all, and the shadows take 30 ms and more (#499). So the
-// pool gets 512 MB from the start, whatever the distances are then: they can be turned up while playing.
-// The sizes of the three pools (models, textures, uniforms) are the first three words of the settings the function gets.
-// LARECOMP_MODEL_MEMORY=<MB>: another size, 0: the game's own (tests: a small one makes it overflow).
-enum { POOLS_MAKE = 0x18a1590, MODEL_MEMORY = 245 << 20, MODEL_MEMORY_MB = 512 };
+// pool gets 512 MB from the start, whatever the distances are then: they can be turned up while playing. A second pool, 36 MB
+// that neither side caches, needs 42 MB at one place at 3x (23 to 28 at others): 96 MB. The third, for textures, keeps its
+// 490 MB: 359 in use at most.
+// The three sizes (models, textures, uncached) are the first words of the settings the function gets.
+// LARECOMP_MODEL_MEMORY=<MB>: another size for models, 0: the game's own sizes (tests: a small one makes it overflow).
+enum { POOLS_MAKE = 0x18a1590, MODEL_MEMORY = 245 << 20, MODEL_MEMORY_MB = 512, UNCACHED_MEMORY = 36 << 20, UNCACHED_MEMORY_MB = 96 };
 static const uint32_t g_pools_code[5] = {0xd10143ff, 0xa9027bfd, 0xa90357f6, 0xa9044ff4, 0x910083fd};
 static uint64_t model_memory(void) {
     const char *e = ENV("LARECOMP_MODEL_MEMORY");
@@ -292,12 +294,13 @@ static uint64_t model_memory(void) {
     return mb > 0 && mb <= 1024 ? (uint64_t)mb << 20 : 0;
 }
 static void pools_make(Cpu *c) {
-    uint64_t *size = &AT(uint64_t, c->x[1]), was = *size, want = model_memory();
-    if (was != MODEL_MEMORY || !want) { g_pools(c); return; }
-    LOG("[distances] memory for models: %llu MB instead of %llu\n", (unsigned long long)(want >> 20), (unsigned long long)(was >> 20));
-    *size = want;
+    uint64_t *size = &AT(uint64_t, c->x[1]), want = model_memory();
+    if (size[0] != MODEL_MEMORY || size[2] != UNCACHED_MEMORY || !want) { g_pools(c); return; }
+    LOG("[distances] memory for models: %llu MB instead of %d, uncached: %d instead of %d\n", (unsigned long long)(want >> 20),
+        MODEL_MEMORY >> 20, UNCACHED_MEMORY_MB, UNCACHED_MEMORY >> 20);
+    size[0] = want, size[2] = (uint64_t)UNCACHED_MEMORY_MB << 20;
     g_pools(c);
-    *size = was;
+    size[0] = MODEL_MEMORY, size[2] = UNCACHED_MEMORY;
 }
 // At the graphics device's start (runtime/nvn/objects.c), before the game makes its pools: once a boot
 void distances_boot(void) {

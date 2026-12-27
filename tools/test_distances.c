@@ -49,14 +49,15 @@ static void check(int pct, float in, float out) {
 }
 
 // ---- the pool models lie in: the size its maker sees, and the game's settings as they were afterwards
-static uint64_t pool_seen;
-static void pools_body(Cpu *c) { pool_seen = AT(uint64_t, c->x[1]); }
-static void pool(uint64_t asked, uint64_t made) {
+static uint64_t pool_seen[3];
+static void pools_body(Cpu *c) { memcpy(pool_seen, (void *)(uintptr_t)c->x[1], sizeof pool_seen); }
+static void pool(uint64_t asked, uint64_t made, uint64_t uncached) {
     uint64_t sizes[3] = {asked, 490ull << 20, 36ull << 20};
     Cpu c = {0};
-    c.x[1] = (uintptr_t)sizes, pool_seen = 0;
+    c.x[1] = (uintptr_t)sizes, memset(pool_seen, 0, sizeof pool_seen);
     pools_make(&c);
-    assert(pool_seen == made && sizes[0] == asked && sizes[1] == 490ull << 20 && sizes[2] == 36ull << 20);
+    assert(pool_seen[0] == made && pool_seen[1] == 490ull << 20 && pool_seen[2] == uncached);
+    assert(sizes[0] == asked && sizes[1] == 490ull << 20 && sizes[2] == 36ull << 20);
 }
 
 int main(void) {
@@ -76,7 +77,7 @@ int main(void) {
     assert(group_factor("world/t1_1_pokemon_streaming_0.trscn", 1, 3) == 1);
 
     g_pools = pools_body;
-    pool(245 << 20, 512 << 20), pool(300 << 20, 300 << 20);  // (another size than this game's: left alone)
+    pool(245 << 20, 512 << 20, 96 << 20), pool(300 << 20, 300 << 20, 36 << 20);  // (another size than this game's: left alone)
     assert(model_memory() == 512 << 20);
     puts("PASS: Loading distance - a block's sizes for the update only, everything else as it was; memory for models");
     return 0;
