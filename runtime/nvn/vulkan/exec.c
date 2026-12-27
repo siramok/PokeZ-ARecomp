@@ -13449,10 +13449,12 @@ static bool water_image(TexBackend *d, const TexBackend *s, VkFormat f, VkImageA
     }
     return true;
 }
-// d: an image like s; copies s's aspect (colour or depth) into it: the w x h of it that hold the picture
+// d: an image like s; copies s's aspect (colour or depth) into it: the w x h of it that hold the picture (Direct3D 12
+// copies depth only as a whole)
 static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect, uint32_t w, uint32_t h) {
     if (!water_image(d, s, s->format, s->aspect, VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return false;
     d->scalable = s->scalable, d->sx = s->sx, d->sy = s->sy, d->ax = s->ax, d->ay = s->ay;  // (the picture's part: gtao_content)
+    if (g_vk.dozen && aspect == VK_IMAGE_ASPECT_DEPTH_BIT) w = s->width, h = s->height;
     VkImageCopy c = {.srcSubresource = {aspect, 0, 0, 1}, .dstSubresource = {aspect, 0, 0, 1}, .extent = {w, h, 1}};
     rec_CmdCopyImage(vk_cmd(), s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     return true;
