@@ -8564,9 +8564,55 @@ static void mr_bind(void) {
     if (b[1].addr < gwin_base || b[1].addr + MR_SIZE > gwin_base + snap_base || !GM_IN(own, MR_SIZE)) return;
     b[1].addr = own;
     mr_due = true;
+    // The list of the frame's batches (storage 0: which record each one is) is the CPU's alone, one for even and one for odd frames.
+    // snap_storage leaves a new one in place for its first two uses, until it knows that the writes keep coming, and the list of the next
+    // but one frame can land in it around a dispatch: a batch's invocations then find different records, or two batches the same one,
+    // word 0 doesn't end at 0, and it all goes as above. Trees, hedges and lamps missing until the area is left. So: a copy from the start
+    if (b[0].addr == st.sbuf[5][0].addr) {
+        uint64_t at = ring_take((b[0].size + 255) & ~255ull);
+        if (!at) return;
+        memcpy((void *)(uintptr_t)at, (const void *)(uintptr_t)b[0].addr, b[0].size);
+        b[0].addr = at;
+        stat_snap_bytes += b[0].size, stat_snap_copies++;
+    }
 }
 static VkDescriptorBufferInfo mr_info(void) {  // (records in place, no copy in use: no address of theirs leads here)
     return mr_vram || !mr_due ? (VkDescriptorBufferInfo){mr_vbuf, 0, MR_SIZE} : (VkDescriptorBufferInfo){gmem_buf, GM_OFF(sbufs(5)[1].addr), MR_SIZE};
+}
+// (the frame's first culling, before its barrier) A net below that: no count goes on into the next frame, so a mesh that wasn't finished
+// for whatever reason is wrong for one frame, not until the area is left. (Within a frame word 27 does go on, from the camera's shader to
+// the one after it. Of the last frame's culling nothing runs any more: its results were drawn from, behind barriers.)
+static void mr_zero(VkCommandBuffer cb) {
+    static VkPipeline pipe;
+    static VkPipelineLayout layout;
+    static VkDescriptorSetLayout set_layout;
+    static uint64_t last = ~0ull;
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t f = renderer_exec_frame();
+    if (!mr_due || f == last || !atomic_load(&mr_gen)) return;  // (no copy yet: it starts with zeros)
+    last = f;
+    if (!pipe) {
+        VkDescriptorSetLayoutBinding b = {.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1,
+                                          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
+        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
+        VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &set_layout));
+        VkPipelineLayoutCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &set_layout};
+        VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &pi, NULL, &layout));
+        VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = layout,
+                                          .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                    .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                                                    .module = vk_builtin_shader("mesh_zero.comp"), .pName = "main"}};
+        VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipe));
+    }
+    VkDescriptorSet set = vk_alloc_set(set_layout);
+    VkDescriptorBufferInfo bi = mr_info();
+    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0,
+                              .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi};
+    rec_UpdateDescriptorSets(1, &w);
+    gp_mark(cb, "mesh records: counts to 0");
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
+    rec_CmdDispatch(cb, MR_N / 64, 1, 1);
 }
 // (after the dispatch's first barrier: every earlier dispatch is done with the copy) the CPU's changes up to this item.
 // knows: the dispatch's shader finds the copy in video memory
@@ -8681,6 +8727,7 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     snap_apply(5, 0xFFFF);  // (overlap) every bound slot: the probe / copy decision per range, before gfast and the sets read the table
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
+    mr_zero(cb);
     vk_full_barrier(cb);
     mr_cs = cp->records != 0;
     mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
