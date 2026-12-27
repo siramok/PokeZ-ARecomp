@@ -176,7 +176,7 @@ def glsl():
     tool = shutil.which('glslc') or shutil.which('glslangValidator')
     if not tool:
         print('     no GLSL compiler: only as C++')
-        return
+        return not os.environ.get('CI')
     at = SRC.index('static const char flat_glsl[] =')
     lines = SRC[at:SRC.index('static bool flat_patch', at)].split('\n')[1:]
     flat = ''.join(m.group(1).replace('\\n', '\n') for m in (re.match(r'\s*"((?:[^"\\]|\\.)*)"', x) for x in lines) if m)
@@ -190,6 +190,7 @@ def glsl():
             f.write(text)
         subprocess.run([tool] + ([] if 'glslc' in tool else ['-V']) + [src, '-o', os.path.join(d, 'edges.spv')], check=True)
     print('ok   both functions compile as GLSL')
+    return True
 
 
 def main():
@@ -197,7 +198,8 @@ def main():
     if not cxx:
         print('test_sun_edges: skipped (needs clang++)')
         return 1 if os.environ.get('CI') else 0
-    glsl()
+    if not glsl():
+        return 1
     with tempfile.TemporaryDirectory() as d:
         src, exe = os.path.join(d, 'edges.cpp'), os.path.join(d, 'edges')
         with open(src, 'w', encoding='utf-8', newline='\n') as f:
