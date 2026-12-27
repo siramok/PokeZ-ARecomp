@@ -633,11 +633,19 @@ static double last_w, last_h;
 // (never quite the whole: at 1 the scene fills its images, and what upscaling does with a part of them - the HUD over it at
 // the full size, the column and row more that XeSS reads - would be switched off and on around it)
 double output_scale_up_share(void) {
-    static double test[3] = {-1};  // LARECOMP_SHARE_TEST=<low>,<high>,<frames>: another share between the two every so many frames
+    // LARECOMP_SHARE_TEST=<low>,<high>,<frames>: another share between the two every so many frames; =<frames>:<share>,<share>...:
+    // these in turn
+    static double test[3] = {-1}, list[16];
+    static int n_list;
     static double pinned = -1;     // LARECOMP_DYN_TEST=<f>: always that one
     if (pinned < 0) {
         const char *e = getenv("LARECOMP_SHARE_TEST");
         if (!e || sscanf(e, "%lf,%lf,%lf", &test[0], &test[1], &test[2]) != 3 || !(test[2] >= 1)) test[0] = 0;
+        const char *l = e ? strchr(e, ':') : NULL;
+        if (l && atof(e) >= 1) {
+            for (test[2] = atof(e); l && n_list < 16; l = strchr(l + 1, ',')) list[n_list++] = atof(l + 1);
+            test[0] = list[0];
+        }
         pinned = getenv("LARECOMP_DYN_TEST") ? atof(getenv("LARECOMP_DYN_TEST")) : 0;
     }
     double f = g_dyn, least = output_scale_lowest(last_h, true, g_settings.dyn_lowest);
@@ -645,7 +653,7 @@ double output_scale_up_share(void) {
     if (test[0] > 0) {
         extern uint64_t vk_frame_counter(void) __attribute__((weak));
         const uint64_t n = vk_frame_counter ? vk_frame_counter() / (uint64_t)test[2] : 0;
-        f = test[0] + (test[1] - test[0]) * (double)(n * 2654435761u % 1000 / 999.0);
+        f = n_list ? list[n % (uint64_t)n_list] : test[0] + (test[1] - test[0]) * (double)(n * 2654435761u % 1000 / 999.0);
     }
     return fmin(fmax(f, least), 1 - 2 / fmax(last_h, 100));
 }
