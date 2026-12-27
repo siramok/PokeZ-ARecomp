@@ -62,6 +62,10 @@ para *The Legend of Zelda: Link's Awakening*.
   precisa do `nvngx_dlss.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja
   [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux)). AMD FSR 4.1.2 opcional no Linux com um provedor FidelityFX fornecido
   pelo usuário (RDNA4; veja [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
+- Upscaling com Intel XeSS no Windows, para muitas placas mais novas de qualquer marca (Vulkan): coloque o `libxess.dll` da
+  Intel (não incluído; é o `bin/libxess.dll` do [XeSS SDK](https://github.com/intel/xess/releases)) ao lado do
+  `lasrecomp.exe`. Ele precisa do [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
+  (x64) da Microsoft, versão 14.40 ou mais nova
 - Geração de quadros (2x, 3x, 4x): quadros gerados entre os do jogo, para um movimento mais suave em telas acima de 60 Hz
   (placas de qualquer marca, Vulkan). Em placas NVIDIA RTX 40 ou mais novas, o DLSS pode gerá-los: coloque o
   `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja
@@ -508,4 +512,6 @@ por `tools/dx12/build_dozen.sh` com as correções de `tools/dx12/dozen-za.patch
 arquivo). Os shaders da geração de quadros (`runtime/nvn/vulkan/framegen_glsl.h`) também são do mkw-recomp, a partir dos
 do [SkyboundTotk](https://github.com/NotRexed/SkyboundTotk) (MIT, © 2026 Adrià, © 2026 NotRexed; o aviso está no
 arquivo). O DLSS Frame Generation (`runtime/nvn/vulkan/dlaa.c`) segue o `vk_temporal.c` do mkw-recomp; o
-`nvngx_dlssg.dll` é da NVIDIA (licença do NVIDIA RTX SDK) e não está incluído.
+`nvngx_dlssg.dll` é da NVIDIA (licença do NVIDIA RTX SDK) e não está incluído. O upscaling com XeSS
+(`runtime/nvn/vulkan/xess.c`) usa o `libxess.dll` da Intel (Intel Simplified Software License), que não está incluído, assim
+como nenhum header da Intel; Intel e XeSS são marcas registradas da Intel Corporation.

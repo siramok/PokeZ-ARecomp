@@ -64,6 +64,9 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
   NVIDIA's `nvngx_dlss.dll` (not included) next to `lasrecomp.exe` (Linux: see
   [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux)). Optional AMD FSR 4.1.2 on Linux with a user-supplied FidelityFX provider (RDNA4; see
   [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
+- Intel XeSS upscaling on Windows, for many newer cards of any brand (Vulkan): put Intel's `libxess.dll` (not included; it is
+  `bin/libxess.dll` in the [XeSS SDK](https://github.com/intel/xess/releases)) next to `lasrecomp.exe`. It needs Microsoft's
+  [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64), 14.40 or newer
 - Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of
   card, Vulkan). On NVIDIA RTX 40 cards and newer, DLSS can make them: put NVIDIA's `nvngx_dlssg.dll` (not included) next
   to `lasrecomp.exe` (Linux: see [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
@@ -556,4 +559,6 @@ included; NVIDIA, DLSS, DLAA and Reflex are trademarks of NVIDIA Corporation. NV
 (`runtime/nvn/vulkan/framegen_glsl.h`) are mkw-recomp's too, after
 [SkyboundTotk](https://github.com/NotRexed/SkyboundTotk)'s (MIT, © 2026 Adrià, © 2026 NotRexed; the notice is in the
 file). DLSS Frame Generation (`dlaa.c` as well) follows mkw-recomp's `vk_temporal.c`; `nvngx_dlssg.dll` is NVIDIA's (same
-license as `nvngx_dlss.dll`) and isn't included either.
+license as `nvngx_dlss.dll`) and isn't included either. XeSS upscaling (`runtime/nvn/vulkan/xess.c`) uses Intel's
+`libxess.dll` (Intel Simplified Software License), which isn't included, nor is any header of Intel's; Intel and XeSS are
+trademarks of Intel Corporation.
