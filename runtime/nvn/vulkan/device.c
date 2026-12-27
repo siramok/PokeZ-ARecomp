@@ -17,6 +17,7 @@
 #include "../rqueue.h"
 #include "vk.h"
 #include "../../dll_check.h"
+#include "bad_shaders.h"
 #include "record.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
@@ -572,21 +573,12 @@ void vk_bad_code_note(void) {
 // vkCreateGraphicsPipelines, on one particle's shaders; the same crash with VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT, so
 // that's no way round it). Its two shaders go in cache/gpu_bad_shaders, by driver, and that pipeline is never given to the driver
 // again: its draws are skipped, as for any pipeline that failed to build. On a worker the game goes on at once
-// (vk_compile_crash_recover). Graphics pipelines only (t_build_*: this thread's build).
-#define BAD_SHADERS_FILE "cache/gpu_bad_shaders"
-#define BAD_SHADERS_MAX 256
+// (vk_compile_crash_recover). Graphics pipelines only (t_build_*: this thread's build). One that only the preparation asked
+// for, with a state out of the game's files (t_build_guess), is left out there alone: bad_shaders.h
 __thread uint64_t t_build_vs, t_build_fs;
-static struct { uint64_t vs, fs; } bad_sh[BAD_SHADERS_MAX];
-static _Atomic int nbad_sh;
-static pthread_mutex_t bad_sh_lock = PTHREAD_MUTEX_INITIALIZER;
+__thread bool t_build_guess;
 static void bad_shaders_load(void) {
-    FILE *f = fopen(BAD_SHADERS_FILE, "r");
-    unsigned drv;
-    unsigned long long v, s;
-    int n = 0;
-    while (f && n < BAD_SHADERS_MAX && fscanf(f, "%u %llx %llx", &drv, &v, &s) == 3)
-        if (drv == g_vk.props.driverVersion) bad_sh[n].vs = v, bad_sh[n++].fs = s;
-    if (f) fclose(f);
+    for (int i = 0; i < 2; i++) bad_shaders_read(i, g_vk.props.driverVersion);
     // Known to every driver so far on NVIDIA's RTX 50 cards (Blackwell, device ids from 0x2b00): Houndoom's Snarl
     // particle - the compiler crashed on it (#93, RTX 5060 Ti, Windows), the GPU ran an invalid instruction (#180, RTX
     // 5060 Ti) or never finished the submission (#284, RTX 5080, Linux 620.70.06: skipped by hand, Snarl played without a
@@ -594,16 +586,16 @@ static void bad_shaders_load(void) {
     // those cards from the start, whatever the driver; LARECOMP_VK_SNARL_SKIP=0 builds it, =1 skips it on any GPU.
     const char *e = getenv("LARECOMP_VK_SNARL_SKIP");
     bool rtx50 = g_vk.props.vendorID == 0x10de && g_vk.props.deviceID >= 0x2b00;
-    if ((e && *e ? atoi(e) != 0 : rtx50) && n < BAD_SHADERS_MAX) {
-        bool have = false;
-        for (int i = 0; i < n; i++) have |= bad_sh[i].vs == 0x3ed672471eddbfd1ull && bad_sh[i].fs == 0xf830589dced6fa18ull;
-        if (!have) bad_sh[n].vs = 0x3ed672471eddbfd1ull, bad_sh[n++].fs = 0xf830589dced6fa18ull;
+    if (e && *e ? atoi(e) != 0 : rtx50) {
+        if (!bad_shader_listed(BAD_DRAWN, 0x3ed672471eddbfd1ull, 0xf830589dced6fa18ull))
+            bad_shader_keep(BAD_DRAWN, 0x3ed672471eddbfd1ull, 0xf830589dced6fa18ull);
         LOG("[vk] Snarl's particle pipeline skipped (vs 3ed672471eddbfd1 fs f830589dced6fa18: RTX 50 drivers hang or "
             "crash on it, #284; LARECOMP_VK_SNARL_SKIP=0 builds it)\n");
     }
-    nbad_sh = n;
-    if (n) LOG("[vk] %d pipeline(s) skipped: this driver's compiler crashes on them, or gave the GPU bad code near them (%s)\n", n,
-               BAD_SHADERS_FILE);
+    if (nbad_sh[BAD_DRAWN]) LOG("[vk] %d pipeline(s) skipped: this driver's compiler crashes on them, or gave the GPU bad code near "
+                                "them (%s)\n", nbad_sh[BAD_DRAWN], bad_sh_file[BAD_DRAWN]);
+    if (nbad_sh[BAD_GUESS]) LOG("[vk] %d pair(s) of shaders not prepared: this driver's compiler crashed on a state the game may never "
+                                "draw with; its own draws still try (%s)\n", nbad_sh[BAD_GUESS], bad_sh_file[BAD_GUESS]);
 }
 // An invalid instruction on the GPU (vk_bad_code_note) names no pipeline, and a new cache and no optimization don't help
 // (#180: RTX 5060 Ti, 610.88 then 621.14, Houndoom's Snarl every time - #93's move, where the compiler crashed instead).
@@ -611,50 +603,39 @@ static void bad_shaders_load(void) {
 // vk_first_use_recent: the move's effects) join cache/gpu_bad_shaders: from the next start they are never built and
 // their draws are skipped, so the move plays without those effects instead of stopping the game. Another fault adds
 // the next ones. Per driver, as the list: a new driver starts clean. LARECOMP_VK_BAD_CODE_SUSPECTS=0 off
-bool vk_shader_bad(uint64_t vs, uint64_t fs);
 void vk_bad_code_suspects(void) {
     const char *e = getenv("LARECOMP_VK_BAD_CODE_SUSPECTS");
     if (e && !atoi(e)) return;
     extern int vk_first_use_recent(uint64_t window, uint64_t age, uint64_t (*out)[2], int max);
     uint64_t s[24][2];
     int m = vk_first_use_recent(5000, 30000, s, 24);
-    pthread_mutex_lock(&bad_sh_lock);
-    FILE *f = fopen(BAD_SHADERS_FILE, "a");
     int added = 0;
     for (int i = 0; i < m; i++) {
-        if (vk_shader_bad(s[i][0], s[i][1])) continue;
-        int n = atomic_load(&nbad_sh);
-        if (n < BAD_SHADERS_MAX) bad_sh[n].vs = s[i][0], bad_sh[n].fs = s[i][1], atomic_store(&nbad_sh, n + 1);
-        if (f) fprintf(f, "%u %llx %llx\n", g_vk.props.driverVersion, (unsigned long long)s[i][0], (unsigned long long)s[i][1]);
+        if (!bad_shader_add(BAD_DRAWN, g_vk.props.driverVersion, s[i][0], s[i][1])) continue;
         LOG("[vk]   first used just before it: %s %016llx %s %016llx - skipped from the next start\n", s[i][1] == 0x6373 ? "cs" : "vs",
             (unsigned long long)s[i][0], s[i][1] == 0x6373 ? "" : "fs", (unsigned long long)(s[i][1] == 0x6373 ? 0 : s[i][1]));
         added++;
     }
-    if (f) fclose(f);
-    pthread_mutex_unlock(&bad_sh_lock);
     LOG("[vk] %d pipeline(s) first used in the 5 s before the GPU stopped: skipped from the next start (%s)\n", added,
-        BAD_SHADERS_FILE);
+        bad_sh_file[BAD_DRAWN]);
 }
-bool vk_shader_bad(uint64_t vs, uint64_t fs) {
-    int n = atomic_load(&nbad_sh);
-    for (int i = 0; i < n; i++) if (bad_sh[i].vs == vs && bad_sh[i].fs == fs) return true;
-    return false;
+bool vk_shader_bad(uint64_t vs, uint64_t fs, bool guess) {  // guess: asked by the preparation, for a state out of the game's files
+    return bad_shader_listed(BAD_DRAWN, vs, fs) || (guess && bad_shader_listed(BAD_GUESS, vs, fs));
 }
 // (crash_explain.c / vk_compile_crash_recover, on the crashing thread, for a crash in the driver's code) Listed at once: the
 // pipeline's other variants, queued behind it, must not crash too.
 void vk_compile_crash_note(void) {
     if (!t_build_vs && !t_build_fs) return;
-    LOG("[vk] the driver's compiler crashed on pipeline vs %016llx fs %016llx: skipped from now on\n",
-        (unsigned long long)t_build_vs, (unsigned long long)t_build_fs);
-    rt_gpu_bad_code = -1;
-    pthread_mutex_lock(&bad_sh_lock);
-    if (!vk_shader_bad(t_build_vs, t_build_fs)) {
-        int n = atomic_load(&nbad_sh);
-        if (n < BAD_SHADERS_MAX) bad_sh[n].vs = t_build_vs, bad_sh[n].fs = t_build_fs, atomic_store(&nbad_sh, n + 1);
-        FILE *f = fopen(BAD_SHADERS_FILE, "a");
-        if (f) { fprintf(f, "%u %llx %llx\n", g_vk.props.driverVersion, (unsigned long long)t_build_vs, (unsigned long long)t_build_fs); fclose(f); }
+    extern bool rt_crash_no_mem(void);  // (crash_explain.c)
+    if (rt_crash_no_mem()) {  // (any pipeline crashes it then: listed, a good one would never be drawn again)
+        LOG("[vk] the driver's compiler crashed without memory on pipeline vs %016llx fs %016llx: not listed\n",
+            (unsigned long long)t_build_vs, (unsigned long long)t_build_fs);
+        return;
     }
-    pthread_mutex_unlock(&bad_sh_lock);
+    LOG("[vk] the driver's compiler crashed on pipeline vs %016llx fs %016llx: %s\n", (unsigned long long)t_build_vs,
+        (unsigned long long)t_build_fs, t_build_guess ? "not prepared from now on, its draws still try" : "skipped from now on");
+    rt_gpu_bad_code = t_build_guess ? -2 : -1;
+    bad_shader_add(t_build_guess ? BAD_GUESS : BAD_DRAWN, g_vk.props.driverVersion, t_build_vs, t_build_fs);
 }
 // The game needn't stop for it: a crash on a build worker leaves that thread where it is, for good, and the game goes on without
 // that one pipeline. Only the compiling thread is lost (#93's first crash left it in the crash dialog: 66 more first-use shaders,
@@ -749,6 +730,8 @@ static void pipeline_cache_tag(char *out, size_t n) {
              g_vk.props.deviceID, g_vk.props.driverVersion, uuid);
     shader_cache_tag(out, n, gpu);
 }
+
+void renderer_prepare_tag(char *out, size_t n) { pipeline_cache_tag(out, n); }  // (shader_prep.c: the driver's cache's, too)
 
 static void *pipeline_cache_saver(void *a) {  // every 3 minutes, when it grew
     (void)a;
@@ -900,6 +883,8 @@ static void create_device(void) {
     for (uint32_t i = 0; x_pw && i < ne && !(ENV("LARECOMP_REFLEX") && !atoi(ENV("LARECOMP_REFLEX"))); i++)
         if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) rfx_rev = ep[i].specVersion;
     vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
+    bool ngx_bda = false;  // (NGX asks for the extension; using it, as DLSS does, takes the feature too: f12 below)
+    for (uint32_t i = 0; i < n_ext; i++) ngx_bda |= !strcmp(ext[i], VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     vk_xess_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (Intel XeSS, with its file there; its features further down)
     free(ep);
 
@@ -962,6 +947,12 @@ static void create_device(void) {
     if (rfx_rev) ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
     maxwell_output_layer = have12.shaderOutputLayer;  // (translate.c: without it, those writes are dropped)
     if (!have12.shaderOutputLayer) LOG("[vk] warning: no shaderOutputLayer (vertex shaders choosing the render target layer: layer 0)\n");
+    {   // Images written by fragment shaders (translate.c emit_image: Z-A's own water reflections). LARECOMP_SHADER_IMAGES=0:
+        // dropped, as on a device that can't (for comparing)
+        const char *e = getenv("LARECOMP_SHADER_IMAGES");
+        maxwell_image_stores = have.features.fragmentStoresAndAtomics && (!e || atoi(e) != 0);
+        if (!maxwell_image_stores) LOG("[vk] fragment shaders' image writes off: the water lacks the game's own reflections\n");
+    }
     {   // what the driver offers for building pipelines (one line, for #92 reports)
         VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 pr = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
@@ -1107,7 +1098,8 @@ static void create_device(void) {
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                             .timelineSemaphore = VK_TRUE, .shaderInt8 = VK_TRUE, .samplerMirrorClampToEdge = VK_TRUE,
                                             .uniformAndStorageBuffer8BitAccess = VK_TRUE, .storageBuffer8BitAccess = VK_TRUE,
-                                            .scalarBlockLayout = VK_TRUE, .bufferDeviceAddress = g_vk.bda,
+                                            .scalarBlockLayout = VK_TRUE,
+                                            .bufferDeviceAddress = g_vk.bda || (ngx_bda && have12.bufferDeviceAddress),
                                             .shaderFloat16 = (g_vk.fsr4 || g_vk.fp16) && have12.shaderFloat16,
                                             .vulkanMemoryModel = g_vk.fsr4 && have12.vulkanMemoryModel,
                                             .vulkanMemoryModelDeviceScope = g_vk.fsr4 && have12.vulkanMemoryModelDeviceScope,
@@ -2806,24 +2798,28 @@ static bool dx12_no_files;  // (DirectX 12 chosen at the start, its files not th
 int vk_dx12_state(void) { return g_vk.dozen ? 1 : dx12_no_files ? -1 : 0; }
 #endif
 
+// The size in pixels and the refresh rate of the display that the window is on (left alone: not known)
+static void display_size(int *w, int *h, int *hz) {
+    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window));
+    if (!dm) return;
+    const float d = dm->pixel_density > 0 ? dm->pixel_density : 1;
+    *w = (int)(dm->w * d + .5f), *h = (int)(dm->h * d + .5f), *hz = (int)(dm->refresh_rate + .5f);
+}
+
 // This PC's recommended video settings (settings.c): applied at the first start, offered to older settings files. After
 // vk_dlaa_init: only then it is known whether DLSS runs
 static void recommend_video(void) {
     extern int g_start_screen;  // (hle/warp.c)
     // (--play asks nothing, so NGX wasn't started for the answer - vk_dlaa_wanted. Nor does its start screen later on, back
-    // from the game: the next start's does)
-    if (g_settings.video_rec == VREC_ASK && !g_start_screen) return;
+    // from the game: the next start's does. A Steam Deck's recommendation has nothing to do with DLSS)
+    if (g_settings.video_rec == VREC_ASK && !g_start_screen && !settings_deck_model()) return;
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
     VideoPc pc = {.vendor = g_vk.props.vendorID, .gpu = g_vk.props.deviceName,
                   .integrated = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU};
     for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
         if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) pc.vram += mp.memoryHeaps[i].size;
-    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window));
-    if (dm) {
-        const float d = dm->pixel_density > 0 ? dm->pixel_density : 1;
-        pc.w = (int)(dm->w * d + .5f), pc.h = (int)(dm->h * d + .5f), pc.hz = (int)(dm->refresh_rate + .5f);
-    }
+    display_size(&pc.w, &pc.h, &pc.hz);
     VkPhysicalDeviceDriverProperties d0 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 p0 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d0};
     vkGetPhysicalDeviceProperties2(g_vk.phys, &p0);
@@ -3018,12 +3014,20 @@ int ui_run(void) {
                 if (hz) mhz = (uint32_t)atoi(hz) * 1000;
                 g_display_mhz = swapchain_synced ? mhz : 0;
                 g_display_any_mhz = mhz;
+                if (settings_deck_model()) {  // (docked or undocked meanwhile)
+                    int dw = 0, dh = 0, dhz = 0;
+                    display_size(&dw, &dh, &dhz);
+                    settings_video_display(dw, dh);
+                }
             }
         }
         SDL_Event e;
         atomic_store(&ui_beat, SDL_GetTicksNS());
         atomic_store(&ui_stage, "waiting for events");
-        while (SDL_WaitEventTimeout(&e, 16)) {
+        // (waited for once, then only what is there already: a controller that reports more often than every 16 ms - the
+        // Steam Deck's own, over 300 times a second, untouched too - kept a loop that waits for each one going, and
+        // nothing after it ran again: no Quit to Start Screen, no window mode from the menu)
+        for (bool got = SDL_WaitEventTimeout(&e, 16); got; got = SDL_PollEvent(&e)) {
             input_rumble_poll();
             atomic_store(&ui_beat, SDL_GetTicksNS());
             window_event_log(&e);
@@ -3031,6 +3035,8 @@ int ui_run(void) {
                 input_rumble_stop();
                 input_led_stop();
                 LOG("window closed\n");
+                extern void shader_prep_boot_stop(void);
+                shader_prep_boot_stop();
                 backend_quit();  // (before exit(): see there)
                 extern void bugrec_finish(void);
                 bugrec_finish();  // (a bug recording: packed - runtime/bugrec.c)

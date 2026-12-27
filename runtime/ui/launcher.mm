@@ -2760,6 +2760,9 @@ static bool video_prompt(float s) {
             ImGui::EndTable();
         }
         ImGui::Spacing();
+        if (r->profile == VPROF_DECK)
+            ImGui::TextUnformatted(TR("It also sets the graphics options: the Steam Deck preset, measured on one.",
+                                      "Também ajusta as opções gráficas: a predefinição Steam Deck, medida em um."));
         if (r->share < 100)
             ImGui::TextUnformatted(TR("Upscaling draws the 3D world smaller and rebuilds a sharp picture from it.",
                                       "O Upscaling desenha o mundo 3D menor e reconstrói uma imagem nítida a partir dele."));
@@ -2783,7 +2786,7 @@ static bool video_prompt(float s) {
         ImGui::SameLine(0, gap);
         if (ImGui::Button(TR("Keep mine", "Manter as minhas"), ImVec2(bw, 44 * s))) pick = 0;
         if (pick >= 0) {
-            if (pick) settings_video_apply_recommended();
+            if (pick) settings_video_apply_recommended(), launcher_drawdist_kick(), launcher_popin_kick();
             rt_launcher_log("[launcher] recommended video settings %s\n", pick ? "applied" : "declined");
             g_settings.video_rec = VREC_DONE;
             settings_save();
@@ -3282,7 +3285,7 @@ static void party_icons_kick(void) {  // made when missing (3 tries: cache/party
 // (the game files' size and date, then each code hash), copied to ".made" when done; 3 tries for each request.
 #define SHADER_GAME_CODE "cache/shader_code_game.bin"
 static PlatProc g_shader_code_proc;  // (stop_game_file_helpers)
-extern "C" const char *shader_prep_shipped_list_za(void);  // runtime/nvn/shader_prep.c
+extern "C" const char *shader_prep_shipped_list_za(void), *shader_prep_files_list_za(void);  // runtime/nvn/shader_prep.c
 static void shader_code_kick(void) {
     static bool asked;  // (once a start)
     char tool[1100];
@@ -3300,6 +3303,10 @@ static void shader_code_kick(void) {
         unsigned long long h;
         if ((p[-1] == 'v' || p[-1] == 'f' || p[-1] == 'c') && p[-2] == ' ' && sscanf(p + 2, "%16llx", &h) == 1 && h)
             snprintf(line, sizeof line, "%016llx\n", h), need += line;
+    }
+    for (const char *p = shader_prep_files_list_za(); p && *p; p = strchr(p, '\n'), p += p != nullptr) {  // (a pair of hashes a line)
+        if (*p != '#' && *p != '=')
+            snprintf(line, sizeof line, "%016llx\n%016llx\n", strtoull(p, nullptr, 16), strtoull(p + 17, nullptr, 16)), need += line;
     }
     auto read = [](const char *path) {
         std::string s;
@@ -4066,6 +4073,8 @@ extern "C" void launcher_run(const char *root) {
                     }
                     party_icons_kick();
                     shader_code_kick();
+                    static bool dists;  // (a Steam Deck's first start chose its distances as the window was made, and
+                    if (!dists) dists = true, launcher_drawdist_kick(), launcher_popin_kick();  // the game files may have come after that)
                     float party_y = ty + 68 + 34;
                     {   // under PLAY: the profile in use (profiles_prompt, #371); on Windows the installed version,
                         // and any released one installed like an update (versions_prompt)

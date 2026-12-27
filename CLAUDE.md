@@ -40,6 +40,12 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   A fresh install has none of those yet: the shipped Z-A list (`runtime/nvn/shader_variants_za.txt`, hashes and state
   only) gets its code from the player's own packs, taken out once by `zaprompts --shader-code` (the start screen,
   `shader_code_kick`) into `cache/shader_code_game.bin`.
+  After those two lists, once per build and driver: every pipeline the game's own files describe
+  (`shader_variants_za_files.txt`, made by `tools/za/shader_list.py` from the romfs; `--check` compares it with the
+  recorded list), built for the disk caches only. `cache/shader_files.done` says how far; + held skips it until the
+  next start; `LARECOMP_SHADER_FILES=0` off. A driver compiler crash on one of these guessed states goes in
+  `cache/gpu_bad_guesses` (left out there only), one on a draw's own in `cache/gpu_bad_shaders` (never drawn again:
+  `vulkan/bad_shaders.h`). Full-screen engine passes are in no file: only recording finds those.
 - `runtime/crash_explain.c`: the crash dialog's plain-language explanation.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
@@ -105,6 +111,8 @@ One-time setup: `tools/setup_windows.ps1` (MSYS2 UCRT64 toolchain). Fast exe reb
   - `LARECOMP_RENDER_THREAD=0` (translate on the game thread), `LARECOMP_VK_RECORDER=0`, `LARECOMP_VK_NO_SET_REUSE=1`,
     `LARECOMP_VK_NO_KEY_MEMO=1`, `LARECOMP_VK_NO_CBUF_LEAN=1`
   - `LARECOMP_VK_PAGES_OUTSIDE=0`, `LARECOMP_VK_NO_SLOT_MEMO=1`
+  - `LARECOMP_SUN_EDGES=0` (the sun shadows' edges enlarged the game's way; `2`: its weights, by the pixel drawn),
+    `LARECOMP_SUN_FLAT=0` (the shadow lookup along the normal map's normal)
   - `LARECOMP_WATER_MODE=0` screen search, `1` SSPR, `2` planar (F1 > Reflection method)
 - Unit and fuzz tests exist (`tools/test_translate.sh`, `test_vk_pipelines.sh`, `test_lift.py`, `test_simd.py`,
   `test_flagfuse.py`, `test_regpromote.py`, `test_localregs.py`) but there is no CI. Most checks are real game runs.

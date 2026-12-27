@@ -182,12 +182,13 @@ __attribute__((section(".rst$z"), used)) static const ResetFn __stop_resets[1];
 void backend_reset(void);             // renderer: GPU idle, game textures and address-keyed caches dropped
 void backend_guest_memory_reset(void);  // renderer: guest memory was replaced (re-wrap the heap)
 void backend_clear_window(void);      // a black frame while the game is down
+void shader_prep_boot_stop(void);     // the shader preparation at the game's start ends (nvn/shader_prep.h)
 void backend_quit(void);              // quitting: the render thread stopped, the GPU idle, caches kept (before exit())
 
 static void reboot_idle(void) {  // (main thread, while guest threads stop) keep the window alive
     SDL_Event e;
     while (SDL_PollEvent(&e))
-        if (e.type == SDL_EVENT_QUIT) { LOG("window closed\n"); backend_quit(); bugrec_finish(); exit(0); }
+        if (e.type == SDL_EVENT_QUIT) { LOG("window closed\n"); shader_prep_boot_stop(); backend_quit(); bugrec_finish(); exit(0); }
 }
 
 static void teardown(void) {
@@ -320,6 +321,7 @@ int main(int argc, char **argv) {
     const char *nl = getenv("LARECOMP_NO_LAUNCHER");
     bool no_launcher = (nl && *nl && strcmp(nl, "0")) || getenv("RECOMPLAUNCHER");
     bool skip_launcher = no_launcher || getenv("LARECOMP_INPUT");  // tests boot straight in
+    if (getenv("LARECOMP_PLAY_AGAIN")) skip_launcher = true, unsetenv("LARECOMP_PLAY_AGAIN");  // (started again after Play: exec.c za_driver_adopt)
     if (getenv("LARECOMP_FORCE_LAUNCHER")) skip_launcher = false;  // (test: the start screen, then the scripted input)
     static char arg_root[1024], build_mod[1024];
     const char *arg_profile = NULL;  // (--profile=<name>: runtime/profiles.h)

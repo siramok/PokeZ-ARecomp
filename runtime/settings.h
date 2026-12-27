@@ -95,7 +95,7 @@ typedef struct {
     int frame_generation; // vulkan/framegen.c: 0 off, 2 .. 4: frames shown for each of the game's
     int fg_engine;       // ... and what makes them, FG_ENGINE_*
     int reflex;          // NVIDIA Reflex (vulkan/reflex.c): 0 off, 1 on, 2 on + boost
-    int opmode;     // the mode the game is told it runs in, at once (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
+    int opmode;     // the mode the game is told it runs in, at once (runtime/services/am.c): 0 auto (docked), 1 docked (1080p), 2 handheld (720p)
     bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
     int gtao;            // ambient occlusion (GTAO): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c)
     int gtao_strength;   // its strength, percent (25-100; 100 the default look)
@@ -234,7 +234,8 @@ void settings_resolve_defaults(bool integrated);
 // auto (the release's file: applied at the first start), done (applied or declined: never touched again), none / the key
 // missing (a settings file from before: the start screen offers it once).
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
-enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
+enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_DECK, VPROF_N };
+enum { DECK_NO = 0, DECK_LCD, DECK_OLED };
 enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS, VUP_XESS };  // (F1 > Upscaling's choices, several settings each)
 typedef struct {         // the PC, as the rules see it
     unsigned vendor;     // the GPU's PCI vendor
@@ -242,6 +243,7 @@ typedef struct {         // the PC, as the rules see it
     bool integrated;
     uint64_t vram;       // bytes
     int threads, ram_gb;
+    int deck;            // DECK_*: a Steam Deck, by its model (settings_video_recommend fills it in)
     int w, h, hz;        // the display, in pixels (0: not known, taken as 1920x1080 at 60 Hz)
     bool nvidia;         // NVIDIA's own Vulkan driver (not Mesa's NVK, nor DirectX 12)
     bool dlss;           // DLSS runs here right now
@@ -265,10 +267,17 @@ extern VideoRec g_video_rec;
 const char *video_profile_name(int profile, bool pt);
 void settings_video_pick(const VideoPc *pc, VideoRec *r);  // the rules alone (tools/test_video_recommend.py)
 void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb filled in here
+void settings_video_display(int w, int h);    // the display's size now, in pixels: a Deck was docked or undocked while running
 void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60 (45: 30)
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
 VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 bool settings_video_matches_recommended(bool any_rate);
+// The Steam Deck's own settings (F1 > Graphics preset, and what a Deck starts with at its first start): settings.c
+bool settings_deck_model(void);    // this PC is a Steam Deck (LARECOMP_STEAM_DECK=0, 1 OLED, 2 LCD: test)
+void settings_deck_apply(void);    // into g_settings (not saved)
+bool settings_deck_matches(void);  // all of them are set
+void settings_deck_enter(void);    // the menu's preset row: applied, what they replace remembered ...
+void settings_deck_leave(void);    // ... and put back as the row moves on
 const char *settings_res_name(int res_mode);
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise

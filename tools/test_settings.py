@@ -51,6 +51,32 @@ with tempfile.TemporaryDirectory() as directory:
         if mode == 'upscaler-auto':
             assert 'upscaler = auto\n' in ini.read_text()
         count += 1
+    # a Steam Deck's first start gets its own settings, once, and later ones keep the player's; a file from before is only
+    # asked about them. Another PC with the same GPU gets what it did
+    ini = directory / 'test.ini'
+    shipped = 'antialias = smaa\nresolution = 1.5x\nvideo_recommended = auto\n'
+    for deck, mode, before in [('0', ['not-deck'], shipped), ('2', ['deck', 'lcd'], shipped), ('1', ['deck', 'ask'], 'volume = 1\n'),
+                               ('1', ['deck', 'first'], shipped), ('1', ['deck', 'next'], None), ('1', ['deck', 'changed'], None),
+                               ('1', ['deck-dock'], shipped), ('0', ['other-4k'], 'resolution = auto\nvideo_recommended = done\n')]:
+        if before:
+            ini.write_text(before)
+        for more in [{}, {'LARECOMP_VIDEO_PROFILE': 'steam deck'}] if mode == ['other-4k'] else [{}]:  # (also with the Deck's profile)
+            subprocess.run([str(exe), *mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck, **more), check=True, capture_output=True)
+        count += 1
+    # its Resolution goes with the display of each start, a TV's or its own, until the player picks one. The rest stays
+    own, tv = '1280x800@90', '3840x2160@60'
+    for display, args, saved, before in [
+            (tv, ['1x', '1'], 'auto', shipped), (own, ['match', '1'], 'auto', None), ('1920x1080@60', ['1x', '1', '1x'], '1x', None),
+            (own, ['1x', '0'], '1x', None), (tv, ['1x', '1', 'match'], 'match', None), (tv, ['match', '0', 'preset'], 'auto', None),
+            (own, ['match', '1'], 'auto', None),
+            (tv, ['1x', '0'], 'auto', 'volume = 1\n'), (own, ['match', '0'], 'auto', None),  # (a file from before, unanswered)
+            (tv, ['2x', '0'], '2x', 'resolution = 2x\nvideo_recommended = done\n')]:
+        if before:
+            ini.write_text(before)
+        subprocess.run([str(exe), 'deck-screen', *args], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK='1',
+                                                                  LARECOMP_VIDEO_DISPLAY=display), check=True, capture_output=True)
+        assert f'resolution = {saved}\n' in ini.read_text(), (display, args, ini.read_text())
+        count += 1
     # Intel XeSS and its quality beside FSR's and DLSS's: a value out of range or no number is the default, none is too
     for line, taa, share in [('xess_render = 33', 5, 33), ('xess_render = 100', 5, 100), ('xess_render = 77', 5, 77), ('xess_render = 5', 5, 59),
                              ('xess_render = 200', 5, 59), ('xess_render = fast', 5, 59), ('volume = 1', 5, 59), ('volume = 1', 3, 59), ('volume = 1', 0, 59)]:
@@ -72,6 +98,16 @@ with tempfile.TemporaryDirectory() as directory:
         env.pop('LARECOMP_INTEGRATED', None)
         subprocess.run([str(exe), mode], env=env, check=True, capture_output=True)
         assert f'resolution = {saved}\n' in ini.read_text(), (lines, ini.read_text())
+        count += 1
+    # Handheld from an older version goes back to auto once; written in later it stays
+    for lines, value in [('operation_mode = handheld', 'auto'), ('operation_mode = docked', 'docked'), ('operation_mode = auto', 'auto'),
+                         ('operation_mode = handheld\noperation_mode_reset = 1', 'handheld'),
+                         ('operation_mode_reset = 1\noperation_mode = handheld', 'handheld')]:
+        ini = directory / 'test.ini'
+        ini.write_text(lines + '\n')
+        for _ in range(2):  # (what was saved is read again)
+            subprocess.run([str(exe), 'resave'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+            assert f'operation_mode = {value}\n' in ini.read_text(), (lines, ini.read_text())
         count += 1
     # Cosmetics colour rows (shared palette): older names map onto it, Custom is a hex value, unknown -> Default
     ini = directory / 'test.ini'

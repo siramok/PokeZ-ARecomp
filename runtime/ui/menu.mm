@@ -183,7 +183,12 @@ static void rs_apply(void) {
     menu_notice(TR("Saved. Restart the game to use these changes.",
                    "Salvo. Reinicie o jogo para usar essas mudanças."), 6);
 }
-static void rs_discard(void) { rs_put(&g_rs); settings_save(); }
+static void rs_discard(void) {
+    // (before 2.0.2 the Steam Deck preset's distances go back: the resolution, frame limit... it brought too)
+    if (!distances_live() && (g_rs.appear_dist != g_settings.appear_dist || g_rs.draw_dist != g_settings.draw_dist)) settings_deck_leave();
+    rs_put(&g_rs);
+    settings_save();
+}
 extern "C" void menu_test_open(void) {
     set_open(true);
     if (getenv("LARECOMP_MENU_TAB")) { extern int g_tab_request_ext; g_tab_request_ext = atoi(getenv("LARECOMP_MENU_TAB")); }
@@ -1194,15 +1199,15 @@ static void rows_distance(bool in_game, bool la) {
                                TR("How far away people and Pokémon appear, as a multiple of the original distance "
                                   "(about 50 m). Item balls and field objects go up to 1.5x. Trainers and random items "
                                   "keep the original distance. More are shown at once too: up to 25, 30 or 40 instead of "
-                                  "20, the nearest first. Changes at once; turned down, whoever is there stays until you "
-                                  "walk away. Before game version 2.0.2: still 20 at once, made from your own game files "
+                                  "20 (not on a Steam Deck), the nearest first. Changes at once; turned down, whoever is "
+                                  "there stays until you walk away. Before game version 2.0.2: still 20 at once, made from your own game files "
                                   "in about ten seconds, and needs a game restart.\n"
                                   "CPU: medium at 2x, high at 3x. GPU: low.",
                                   "A que distância pessoas e Pokémon surgem, em múltiplos da distância original "
                                   "(cerca de 50 m). Itens no chão e objetos de campo vão até 1.5x. Treinadores e "
                                   "itens aleatórios ficam na distância original. Também aparecem mais ao mesmo tempo: "
-                                  "até 25, 30 ou 40 em vez de 20, os mais próximos primeiro. Muda na hora; ao diminuir, "
-                                  "quem já está lá fica até você se afastar. Antes da versão 2.0.2 do jogo: continuam "
+                                  "até 25, 30 ou 40 em vez de 20 (não no Steam Deck), os mais próximos primeiro. Muda na "
+                                  "hora; ao diminuir, quem já está lá fica até você se afastar. Antes da versão 2.0.2 do jogo: continuam "
                                   "20 ao mesmo tempo, feito a partir dos seus arquivos do jogo em cerca de dez "
                                   "segundos, e precisa reiniciar o jogo.\n"
                                   "CPU: médio em 2x, alto em 3x. GPU: baixo.")))
@@ -1487,20 +1492,20 @@ static void rows_hd_pack(bool in_game, bool la) {
 #endif
     hdpack_rows(in_game);
     {   // the pack's images kept in memory once read (textures.c hd_pending_process): applies at once
-        static const int mb[] = {0, 256, 512, 1024, 2048};
-        const char *mbs[] = {TR("Off", "Desligada"), "256 MB", "512 MB", "1 GB", "2 GB"};
+        static const int mb[] = {0, 256, 512, 1024, 2048, 4096};
+        const char *mbs[] = {TR("Off", "Desligada"), "256 MB", "512 MB", "1 GB", "2 GB", "4 GB"};
         int ci = 2;
-        for (int i = 0; i < 5; i++) if (mb[i] == g_settings.tex_hd_cache_mb) ci = i;
+        for (int i = 0; i < 6; i++) if (mb[i] == g_settings.tex_hd_cache_mb) ci = i;
         if (!g_settings.tex_hd || !hd_count) opt_disable_next();
-        if (opt_choice(TR("HD texture memory", "Memória de texturas HD"), &ci, mbs, 5, 2,
+        if (opt_choice(TR("HD texture memory", "Memória de texturas HD"), &ci, mbs, 6, 2,
                        TR("How much RAM keeps HD textures that were already read from the disk. The game loads the same "
                           "ones again and again in menus, battles and areas: kept ones show in HD right away, the "
-                          "others a few frames later. Raise it if you have RAM to spare. Off: every texture is read "
-                          "from the disk again.",
+                          "others a few frames later. Raise it if you have RAM to spare (4 GB: on a PC with 32 GB). Off: "
+                          "every texture is read from the disk again.",
                           "Quanta RAM guarda as texturas HD que já foram lidas do disco. O jogo carrega as mesmas de "
                           "novo e de novo em menus, batalhas e áreas: as guardadas aparecem em HD na hora, as outras "
-                          "alguns quadros depois. Aumente se tiver RAM sobrando. Desligada: cada textura é lida do "
-                          "disco de novo.")))
+                          "alguns quadros depois. Aumente se tiver RAM sobrando (4 GB: em um PC com 32 GB). Desligada: "
+                          "cada textura é lida do disco de novo.")))
             g_settings.tex_hd_cache_mb = mb[ci];
     }
 }
@@ -1779,11 +1784,12 @@ static void rows_compat(bool in_game, bool la) {
              "Envia as texturas para a GPU enquanto o jogo as carrega, e não quando aparecem pela primeira vez, então "
              "há menos engasgos. Auto liga em todas as GPUs.\n"
              "Memória de vídeo: cerca de 350 MB a mais."},
-            {"Builds every shader you have used before while the game starts. The start takes longer, but you get less "
-             "stutter in play. Auto turns it off with AMD's own Vulkan driver, where it led to crashes in battles. On "
+            {"Builds the game's shaders while it starts, for less stutter in play. The first start, and the first after an "
+             "update or a new graphics driver, takes several minutes, later ones a second or two. Auto turns it off with AMD's own Vulkan driver, where it led to crashes in battles. On "
              "also keeps them all in RAM on PCs with less than 24 GB, which takes about 2 GB more.",
-             "Monta todos os shaders já usados enquanto o jogo inicia. O início demora mais, mas há menos engasgos "
-             "durante o jogo. Auto desliga com o driver Vulkan da própria AMD, onde levou a travamentos em batalhas. "
+             "Monta os shaders do jogo enquanto ele inicia, para menos engasgos durante o jogo. O primeiro início, e o "
+             "primeiro depois de uma atualização ou de um novo driver de vídeo, leva vários minutos; os seguintes, um "
+             "ou dois segundos. Auto desliga com o driver Vulkan da própria AMD, onde levou a travamentos em batalhas. "
              "Ligado também os mantém na RAM em PCs com menos de 24 GB, o que ocupa cerca de 2 GB a mais."},
             {"Checks only the parts of the game's memory that changed instead of comparing all of it, which saves CPU "
              "time. Auto turns it on for every GPU.",
@@ -2767,7 +2773,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         fps_note(now, io.DeltaTime);
         char rk[64];
         // (only the FPS counter and the run timer; input only reaches ImGui while the menu or the name entry is up)
-        if (!open && !kbd && !inv && !trk && !trkd && !chaos && !flyin && race_overlay_key(rk, sizeof rk)) {
+        // (nor a notice or DevTools' panels, whose text the key hasn't: the shader preparation's percentage stood still)
+        if (!open && !kbd && !inv && !trk && !trkd && !chaos && !flyin && !notice && !dt && race_overlay_key(rk, sizeof rk)) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
