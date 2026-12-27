@@ -2726,7 +2726,7 @@ static std::string size_text(int size, bool whole) {
 static std::string up_text(int up, int share, bool brief) {
     static const char *const names[] = {"", "FSR 2", "FSR 3.1", "FSR 4.1.2", "DLSS", "XeSS"};
     if (up == VUP_OFF) return TR("Off", "Desligado");
-    if (up == VUP_XESS && share < 100) share = share >= 72 ? 101 : share >= 63 ? 102 : share + 8;  // (Intel's names are one step off: menu_video.h)
+    if (up == VUP_XESS && share < 100) share = share >= 72 ? 101 : share >= 63 ? 102 : share >= 55 ? 63 : share >= 47 ? 54 : share >= 38 ? 42 : 33;  // (Intel's names are one step off: menu_video.h)
     const char *q = share == 101 ? TR("Ultra Quality Plus", "Ultra qualidade Plus") : share == 102 ? TR("Ultra Quality", "Ultra qualidade")
                   : share >= 100 ? TR("Native AA", "AA nativo") : share >= 63 ? TR("Quality", "Qualidade")
                   : share >= 54 ? TR("Balanced", "Equilibrado") : share >= 42 ? TR("Performance", "Desempenho")
