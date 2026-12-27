@@ -62,6 +62,7 @@ bool gpu_feature_on(int feature, const char *env) {
 static const char *const k_aspects[] = {"auto", "original", "4:3", "16:10", "21:9"};  // (ASPECT_*)
 Settings g_settings = {
     .aspect = ASPECT_AUTO,
+    .hud_width = HUD_WIDTH_AUTO,
     .fullscreen = false,
     .volume = 1.0f,
     .reverb = true,
@@ -460,7 +461,7 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) { g_settings_fresh = true; settings_env_overrides(); return; }
     char line[1200];
-    bool tip_key = false, aspect_key = false, video_key = false, out_seen = false, opmode_key = false;
+    bool tip_key = false, aspect_key = false, video_key = false, out_seen = false, opmode_key = false, hud_key = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -484,7 +485,12 @@ void settings_load(void) {
             g_settings.aspect = ASPECT_AUTO;
             for (int i = 0; i < 5; i++) if (!strcmp(val, k_aspects[i])) g_settings.aspect = i;
         }
-        else if (!strcmp(key, "hud_width")) { int v = atoi(val); g_settings.hud_width = v < 0 ? 0 : v > 100 ? 100 : v; }
+        else if (!strcmp(key, "hud_width")) {  // ("auto", or anything that isn't a number: Auto)
+            char *end;
+            long v = strtol(val, &end, 10);
+            g_settings.hud_width = end == val ? HUD_WIDTH_AUTO : v < 0 ? 0 : v > 100 ? 100 : (int)v;
+        }
+        else if (!strcmp(key, "hud_width_reset")) hud_key = true;
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
@@ -649,6 +655,8 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    // (0 was the default before Auto and was saved whether chosen or not: Auto once; a 0 written since then stays)
+    if (!hud_key && g_settings.hud_width == 0) g_settings.hud_width = HUD_WIDTH_AUTO;
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     // Handheld chosen in F1 (v0.1.8 to v0.1.33, no row for it since) goes back to auto, docked: once, so that one written into
     // the file later stays
@@ -692,7 +700,9 @@ void settings_save(void) {
     if (!f) { LOG("[settings] cannot write %s\n", SETTINGS_FILE); return; }
     fprintf(f, "# ZA Recomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
     fprintf(f, "aspect = %s\n", k_aspects[g_settings.aspect >= 0 && g_settings.aspect < 5 ? g_settings.aspect : 0]);
-    fprintf(f, "hud_width = %d\n", g_settings.hud_width);
+    if (g_settings.hud_width == HUD_WIDTH_AUTO) fprintf(f, "hud_width = auto\n");
+    else fprintf(f, "hud_width = %d\n", g_settings.hud_width);
+    fprintf(f, "hud_width_reset = 1\n");  // (settings_load: an older version's 0 was looked at)
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
     fprintf(f, "volume = %.2f\n", g_settings.volume);
     fprintf(f, "reverb = %d\n", g_settings.reverb);
