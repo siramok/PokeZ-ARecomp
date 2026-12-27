@@ -14,12 +14,13 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
                    ['-std=gnu11', '-O1', '-Iruntime', 'runtime/nvn/output_scale.c', 'tools/test_dynres.c', '-lm',
                     '-o', str(exe)], cwd=ROOT, check=True)
-    n = int(subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout)
+    runs = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
+    n = len(runs)
     failed = 0
-    for i in range(n):
+    for i in runs:
         env = dict(os.environ)
         env.pop('LARECOMP_LOG_DYNRES', None)
-        r = subprocess.run([str(exe), str(i)], capture_output=True, text=True, env=env)
+        r = subprocess.run([str(exe), i], capture_output=True, text=True, env=env)
         print(r.stdout, end='')
         if verbose:
             for line in r.stderr.splitlines():

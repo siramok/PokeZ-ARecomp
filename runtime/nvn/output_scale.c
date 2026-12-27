@@ -73,23 +73,40 @@ double g_out_frame_vsyncs;  // (Pokémon Z-A's fps_target: a frame's 1/60 s, e.g
 // size). Frames that don't wait (mailbox: a frame every G + W) keep going down to the floor: there every step down is
 // a faster frame. tools/test_dynres.py: the controller against a simulated GPU (the UHD 770 cases).
 //
-// With a frame limit on a Steam Deck the GPU time can't tell how full the GPU is: it lowers its clock until it is 85-90% busy,
-// so a light frame takes as long as a heavy one (Steam Deck, limit 45: 19.3 ms of 22.2 at 1100 of 1600 MHz with
-// every frame on time - the resolution went to 540 lines for nothing, and the same times kept it there). There the frames
-// decide: down when they come late and the GPU is the reason (busy for most of the frame, or its work over the interval's
-// budget: with vsync a frame of 18 ms waits for the next refresh, and 33 ms of it look half idle), up a step after five
-// decisions on time, as a trial. A size that made them late is remembered and tried again after 15 s, doubling to two
-// minutes while it keeps failing: the sizes below it come back at once after a heavy stretch, and a scene at the edge
-// isn't stepped up and down all the time. A GPU that follows late frames of the CPU's (or of a limiter outside the game)
-// looks busy too: steps down that didn't bring the frames any sooner are taken back. Only there: a GPU whose times hold is
-// steadier by them (the UHD 770 cases). LARECOMP_DYN_FRAMES=1 / 0: on any GPU / never.
-#define DYN_N 30            // frames per decision (~half a second)
+// The target is the frame limit, and with "Uncapped" the display's refresh rate (nvn/objects.c); with frame generation the
+// frames the game itself makes. The numbers above are those of 60 fps.
+//
+// What the GPU's time says depends on the GPU. One lowers its clock until it is 85-90% busy when the frames are limited, so a
+// light frame takes as long as a heavy one (Steam Deck, limit 45: 19.3 ms of 22.2 at 1100 of 1600 MHz with every frame on time
+// - the resolution went to 540 lines for nothing, and the same times kept it there). Another's times hold. Which one it is
+// shows in what a step does to the time (dyn_learn), not in the PC's name; until then, and with a clock that follows:
+//  - the frames decide: down when they come late and the GPU is the reason (busy for most of the frame, or its work over the
+//    interval's budget: with vsync a frame of 18 ms waits for the next refresh, and 33 ms of it look half idle), up a step
+//    after some decisions on time, as a trial. One that misses refresh after refresh ends within a third of a second.
+//  - a size that made them late is remembered and tried again after 15 s, doubling to two minutes while it keeps failing: the
+//    sizes below it come back at once after a heavy stretch, and a scene at the edge isn't stepped up and down all the time.
+// Times that hold decide by themselves: down before frames come late, up when the next size fits. (Seldom a size that doesn't
+// is tried all the same, in case they hold no longer.)
+// LARECOMP_DYN_FRAMES=1 / 0: the frames decide on any GPU / on none. A Steam Deck starts as a GPU whose clock follows.
+//
+// The same steps show how much of the GPU's time goes with the size at all: an upscaler, shadows and geometry cost the same at
+// any size (g_fix). Taken for pixels, they would keep the size down for good.
+//
+// Late frames with the GPU idle for part of them are the CPU's, or a limiter's outside the game: a smaller picture gains
+// nothing, so the size stays, or goes up to what fits into the frames as they come. Where that can't be told from the times
+// (vsync, or a clock that follows), steps down that didn't bring the frames any sooner are taken back, and none are made for a
+// while unless the frames or the GPU's part of them change.
+#define DYN_N 30            // frames per decision at least, and half a second of them (at a high rate: up to DYN_MOST)
+#define DYN_MOST 256
 #define DYN_FLOOR_LINES 540.0     // the floor: at least this many render lines...
 #define DYN_FLOOR_SHARE (1.0 / 3)  // ... and at least this share of the Match display's
 #define DYN_UP_FLOOR_SHARE 0.5     // ... with upscaling: the upscalers' Performance, the smallest F1 offers for all of them
 #define DYN_STEP 0.1        // the factor's grid (the floor below its first step)
-#define DYN_BUDGET 14.5     // ms of GPU work per frame at 60 fps (G + W)
+#define DYN_BUSY 0.87       // the GPU's work per frame (G + W), as a share of the frame's time: 14.5 ms at 60 fps
 #define DYN_RAISE_FIT 0.9   // a hold's raise: predicted G + W under this share of the budget
+#define DYN_KNOWN_FIT 0.88  // ... once a step has shown how much of G is fixed: a step down's target,
+#define DYN_MOST_FIT 0.9    // ... and a raise, by the heaviest of the last DYN_LOADS decisions (15 s: the scene's own swings)
+#define DYN_LOADS 30
 #define DYN_UP_FIT 0.8      // a raise / a step down's target (not held): predicted G / this + W within the budget
 #define DYN_DOWN_VOTES 3    // decisions over budget out of the last 4 (2 s) before a step down
 #define DYN_DOWN_FAST 2     // ... in a row when the frames miss 60 outright: G + W over a whole refresh (1 s)
@@ -98,12 +115,15 @@ double g_out_frame_vsyncs;  // (Pokémon Z-A's fps_target: a frame's 1/60 s, e.g
 #define DYN_TRIAL_VOTES 5   // ... and decisions in a row on time before a step up is tried (3 s at 45 fps)
 #define DYN_LATE_FIT 0.95   // ... late: down to where G + W is predicted to fit this share of the interval
 #define DYN_FAIL_WAIT 15.0  // ... s before a size that made them late is tried again (doubles, up to 120)
+#define DYN_SEE_WAIT 60.0   // times that hold: s without a change before a size that wouldn't fit by them is tried all the same (doubles, up to 960)
+#define DYN_WHY 0.85        // late frames: the GPU is the reason when it is busy for more of them
 #define DYN_VAIN 0.96       // ... steps down that leave the frames at this share of their time or more gained nothing
 #define DYN_VAIN_WAIT 30.0  // ... s without steps down then, unless the frames get slower still (doubles while it repeats, up to 240)
 #define DYN_RAISE_WAIT 5.0  // s from the last change to a raise (doubles while raises are undone, up to 60)
 #define DYN_MAX_DOWN 0.3    // the most a step down lowers the factor at once
 #define DYN_HOLD_UP_FIT 0.8 // a hold steps up: the floor's predicted G + W under this share of the faster rate's budget
-#define DYN_HOLD_MAX 3      // vsyncs a hold waits at most (60 Hz: 20 fps)
+#define DYN_FIX_MOST 0.8    // the most of G that is taken as fixed
+#define DYN_HOLD_MAX 50.5   // ms a hold waits at most (60 Hz: 3 refreshes, 20 fps)
 static double g_dyn = 1.0;
 static double g_dyn_floor = DYN_FLOOR_SHARE;  // (set from the window: dyn_set_floor)
 static bool g_up;                             // an upscaler rebuilds the picture (output_scale)
@@ -112,13 +132,25 @@ static unsigned g_down_hist;  // the last decisions over budget (bit 0: the late
 static double g_down_gw[4];   // and their G + W
 static int g_down_fast_votes;  // decisions in a row missing 60 outright
 static double g_prev_G = -1, g_prev_W;  // the decision before's G and W (a step down's target: the two averaged)
-static double g_dyn_gpu_sum, g_dyn_win_sum, g_last_t, g_dyn_dt[DYN_N];
+static double g_dyn_gpu_sum, g_dyn_win_sum, g_last_t, g_dyn_dt[DYN_MOST], g_dyn_dt_sum;
 static int g_dyn_n, g_dyn_gpu_n, g_dyn_good;
 static double g_dyn_cool_until, g_dyn_raise_wait = DYN_RAISE_WAIT, g_dyn_raise_at;
 static double g_dyn_last_raise = -100, g_dyn_last_lower = -100;
 static double g_fail_f = 2, g_fail_at, g_fail_wait = DYN_FAIL_WAIT;  // (a frame limit) the smallest factor that made frames late, when
 static double g_fall_f, g_fall_dt, g_fall_gpu;   // ... where the steps down under way began: factor, frame and GPU ms (0: none)
-static double g_vain_until, g_vain_dt, g_vain_wait;           // ... no steps down until then, for frames up to this long
+static double g_vain_until, g_vain_dt, g_vain_busy, g_vain_wait;  // ... no steps down until then, for frames about this long with the GPU so busy
+static double g_trial_f;                         // the last raise was a trial, from there (0: none)
+static int g_trial_late;                         // ... frames since then that missed a refresh
+static double g_see_wait = DYN_SEE_WAIT, g_see_from;  // (from the last change on)
+static int g_light;                               // decisions in a row on time with the GPU neither idle nor full
+static double g_target = 1000 / 60.0;            // ms from one frame to the next, as the last decision knew it
+static double g_refresh = 1000 / 60.0;           // ms from one refresh to the next, of a display the frames wait for
+static double g_fix;                             // the share of G at factor 1 that is there at any size, as the steps showed
+static bool g_fix_known;
+static double g_load[DYN_LOADS];                 // the last decisions' G, as it would be at factor 1
+static unsigned g_loads;
+static int g_times;                              // what they showed of the GPU's times: < 0 they hold, > 0 they follow the load, 0 not known
+static struct { bool on, on_time; double f, G, gw, interval; } g_step;  // the last step: what was measured before it
 static double g_hold_dt, g_hold_w;               // held: the frame interval at the floor (> 0) and W then
 static double g_probe_at, g_probe_wait = 10.0;  // looking for 60 again (from a hold)
 static bool g_probing;
@@ -136,17 +168,19 @@ static int g_hold_miss, g_hold_up_votes;  // held: decisions in a row over the h
 static int g_hold_met_votes;              // held at 20: decisions in a row whose frames already met 30 (with G + W in its budget)
 static double g_hold_up_at = -100;        // when the hold last stepped up (20 -> 30)
 
-static int hold_vsyncs(void) { return (int)lround(g_hold_dt * 60 / 1000); }
+static int hold_vsyncs(void) { return (int)lround(g_hold_dt / g_refresh); }
 static bool at_floor(void) { return g_dyn <= g_dyn_floor + 1e-6; }
 // the grid, the floor below its first step (and no step closer than half a step above the floor)
 static double dyn_grid(double f) {
     if (f <= g_dyn_floor + DYN_STEP / 2 - 1e-6) return g_dyn_floor;
     return fmin(1.0, fmax(g_dyn_floor, round(f / DYN_STEP) * DYN_STEP));
 }
-// the factor where G + W is predicted to fit `budget` (G scales with the area), on the grid
+// G at factor f, as a share of G at 1
+static double dyn_cost(double f) { return g_fix + (1 - g_fix) * f * f; }
+// the factor where G + W is predicted to fit `budget`, on the grid
 static double dyn_fit(double G, double W, double budget) {
-    double fit = g_dyn * sqrt(fmax(0, budget - W) / G);
-    double f = floor(fit / DYN_STEP + 1e-6) * DYN_STEP;
+    double area = (fmax(0, budget - W) / G * dyn_cost(g_dyn) - g_fix) / (1 - g_fix);
+    double f = floor(sqrt(fmax(0, area)) / DYN_STEP + 1e-6) * DYN_STEP;
     return f < g_dyn_floor + DYN_STEP / 2 - 1e-6 ? g_dyn_floor : f;
 }
 extern double vk_taa_least_share(void) __attribute__((weak));  // (vulkan/exec.c: what the running upscaler takes)
@@ -170,13 +204,44 @@ static void dyn_set_floor(double lines) {
 // (another window size or frame limit: what was learnt about the sizes is no longer true)
 static void dyn_forget_sizes(void) {
     g_fail_f = 2, g_fail_at = 0, g_fail_wait = DYN_FAIL_WAIT;
-    g_fall_f = 0, g_vain_until = 0;
+    g_fall_f = 0, g_vain_until = 0, g_trial_f = 0;
+    memset(g_load, 0, sizeof g_load);
+    g_step.on = false, g_see_wait = DYN_SEE_WAIT;
 }
 int settings_on_steam_deck(void);  // (runtime/settings.c)
 static bool dyn_frames_decide(void) {
     static int on = -1;
-    if (on < 0) on = getenv("LARECOMP_DYN_FRAMES") ? atoi(getenv("LARECOMP_DYN_FRAMES")) != 0 : settings_on_steam_deck();
-    return on;
+    if (on < 0) {
+        on = getenv("LARECOMP_DYN_FRAMES") ? atoi(getenv("LARECOMP_DYN_FRAMES")) != 0 : 2;
+        if (on == 2 && settings_on_steam_deck()) g_times = 2;  // (known of it from the start)
+    }
+    return on < 2 ? on : g_times >= 0;
+}
+// The first measurement after a step, against the last one before it: how much of G goes with the size, and whether the GPU's
+// times say anything about its load
+static void dyn_learn(double G, double gw, double interval, bool late) {
+    if (!g_step.on) return;
+    g_step.on = false;
+    const double a = g_step.f * g_step.f, b = g_dyn * g_dyn, r = G / g_step.G;
+    if (!(g_step.G > 0) || interval != g_step.interval || fmax(a, b) < 1.15 * fmin(a, b)) return;
+    // (G = fixed + rest x area, before and after)
+    const double fix = (b > a ? r <= 1 : r >= 1) ? 1 : fmax(0, fmin(1, (b - r * a) / (r * (1 - a) - (1 - b))));
+    g_fix = fmin(DYN_FIX_MOST, g_fix_known ? (g_fix + fix) / 2 : fix), g_fix_known = true;
+    int say = 0;
+    if (!late && g_step.on_time) say = fix > 0.7 ? 1 : fix < 0.5 && fmin(gw, g_step.gw) < 0.8 * interval && fmax(gw, g_step.gw) > 0.6 * interval ? -1 : 0;
+    // (a step down that brought the frames on time: a clock that follows the load is lowered at once until the GPU is busy again)
+    else if (!late && b < a) say = gw < 0.8 * interval ? -1 : gw > 0.84 * interval && g_step.gw * (0.3 + 0.7 * b / a) < 0.78 * interval ? 1 : 0;
+    const int was = g_times;
+    g_times += g_times + say >= -2 && g_times + say <= 2 ? say : 0;
+    if ((was < 0) != (g_times < 0) || (was > 0) != (g_times > 0))
+        LOG("[dynres] %.2f -> %.2f took the GPU from %.1f to %.1f ms: %s\n", g_step.f, g_dyn, g_step.gw, gw,
+            g_times > 0 ? "its clock follows the load, the frames decide" : g_times < 0 ? "its times hold, they decide" : "not sure of its times");
+}
+
+// The size there is now made the frames late: when it is tried again. (The same size again, or one under it: later each time)
+static void dyn_failed(double now) {
+    g_fail_wait = g_dyn <= g_fail_f + 1e-6 && g_fail_at > 0 ? fmin(g_fail_wait * 2, 120) : DYN_FAIL_WAIT;
+    g_fail_f = g_dyn, g_fail_at = now;
 }
 
 // The window's size changed (fullscreen <-> windowed, a resize): every scalable target is reallocated and what was
@@ -204,8 +269,8 @@ static void dyn_window_changed(double now, double from, double to) {
     g_down_hist = 0, g_down_fast_votes = 0, g_dyn_good = 0, g_prev_G = -1;
     memset(g_down_gw, 0, sizeof g_down_gw);
     g_dyn_raise_wait = DYN_RAISE_WAIT, g_dyn_raise_at = now + DYN_RAISE_WAIT, g_dyn_last_raise = g_dyn_last_lower = -100;
-    g_dyn_cool_until = now + 1.0;
-    g_dyn_n = g_dyn_gpu_n = 0, g_dyn_gpu_sum = g_dyn_win_sum = 0;
+    g_dyn_cool_until = now + 1.0, g_see_from = now;
+    g_dyn_n = g_dyn_gpu_n = 0, g_dyn_gpu_sum = g_dyn_win_sum = g_dyn_dt_sum = 0;
     LOG("[dynres] window %.0f -> %.0f lines: %.2f -> %.2f (render height %.0f -> %.0f)%s\n", from, to, prev, g_dyn, prev * from,
         g_dyn * to, g_hold_dt > 0 ? ", the hold goes on" : "");
 }
@@ -248,22 +313,42 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     }
     double dt = g_last_t > 0 ? (now - g_last_t) * 1000.0 : 16.7;
     g_last_t = now;
-    if (dt > 250) return;  // (loading, menus, a stall: not the GPU's steady state)
-    g_dyn_dt[g_dyn_n++] = dt;
+    static Settings set;  // (a setting changed - an upscaler, an effect: what is measured now belongs to neither)
+    if (memcmp(&set, &g_settings, sizeof set)) {
+        memcpy(&set, &g_settings, sizeof set);
+        dyn_forget_sizes(), g_fix = 0, g_fix_known = false;
+        g_dyn_cool_until = fmax(g_dyn_cool_until, now + 1.5);
+        dt = 1000;
+    }
+    // (a trial that makes frame after frame miss a refresh ends before the next decision: with vsync that is half the rate)
+    if (g_trial_f > 0 && dt > 1.5 * g_target && dt <= 250 && ++g_trial_late >= 10) {
+        LOG("[dynres] %.2f was tried and is too much: back to %.2f\n", g_dyn, g_trial_f);
+        dyn_failed(now);
+        g_dyn = g_trial_f, g_trial_f = 0, g_dyn_good = 0, g_step.on = false;
+        g_dyn_last_lower = g_see_from = now, g_dyn_cool_until = now + 1.0;
+        g_dyn_n = g_dyn_gpu_n = 0, g_dyn_gpu_sum = g_dyn_win_sum = g_dyn_dt_sum = 0;
+        return;
+    }
+    if (dt > 250) {  // (loading, menus, a stall: not the GPU's steady state)
+        if (dt >= 1000) g_dyn_n = g_dyn_gpu_n = 0, g_dyn_gpu_sum = g_dyn_win_sum = g_dyn_dt_sum = 0;
+        return;
+    }
+    g_dyn_dt[g_dyn_n++] = dt, g_dyn_dt_sum += dt;
     if (game_ms >= 0) { g_dyn_gpu_sum += game_ms; g_dyn_win_sum += fmax(0, win_ms); g_dyn_gpu_n++; }
-    if (g_dyn_n < DYN_N) return;  // decide every ~half second
+    const int n = g_dyn_n;
+    if (n < DYN_N || (g_dyn_dt_sum < 450 && n < DYN_MOST)) return;  // decide every ~half second
     // frame times: median, and the mean without the outliers (single CPU-side spikes)
-    double sorted[DYN_N], kept = 0;
-    memcpy(sorted, g_dyn_dt, sizeof sorted);
-    qsort(sorted, DYN_N, sizeof *sorted, cmp_double);
-    double med = (sorted[DYN_N / 2 - 1] + sorted[DYN_N / 2]) / 2;
+    double sorted[DYN_MOST], kept = 0;
+    memcpy(sorted, g_dyn_dt, (size_t)n * sizeof *sorted);
+    qsort(sorted, (size_t)n, sizeof *sorted, cmp_double);
+    double med = (sorted[(n - 1) / 2] + sorted[n / 2]) / 2;
     int nkept = 0;
-    for (int i = 0; i < DYN_N; i++) if (sorted[i] <= 3 * med) { kept += sorted[i]; nkept++; }
-    bool gpu = g_dyn_gpu_n >= DYN_N / 2;
+    for (int i = 0; i < n; i++) if (sorted[i] <= 3 * med) { kept += sorted[i]; nkept++; }
+    bool gpu = g_dyn_gpu_n >= n / 2;
     double avg_dt = kept / nkept, G = gpu ? g_dyn_gpu_sum / g_dyn_gpu_n : -1, W = gpu ? g_dyn_win_sum / g_dyn_gpu_n : 0;
     double avg_gpu = gpu ? G + W : -1;
-    int spikes = DYN_N - nkept;
-    g_dyn_gpu_sum = g_dyn_win_sum = 0;
+    int spikes = n - nkept;
+    g_dyn_gpu_sum = g_dyn_win_sum = g_dyn_dt_sum = 0;
     g_dyn_n = g_dyn_gpu_n = 0;
     double sum_ms = g_sum_n ? g_sum_ms / g_sum_n : -1;
     g_sum_ms = 0, g_sum_n = 0;
@@ -275,7 +360,16 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     // against 60 fps it read as too slow, lowering the resolution to the floor (#18)
     double iv = g_out_present_interval >= 1 && g_out_present_interval <= 4 ? g_out_present_interval : 1;
     if (g_out_frame_vsyncs > 0) iv = g_out_frame_vsyncs;
-    double budget = DYN_BUDGET * iv;
+    const double target = iv * 1000 / 60;  // ms from one frame to the next
+    const double target_budget = target * DYN_BUSY;
+    g_target = target;
+    double budget = target_budget;
+    // (a hold counts the refreshes of a display that the frames wait for; not known: 60 Hz)
+    extern volatile uint32_t g_display_mhz;  // (hle/framepace.c)
+    const bool waits = g_display_mhz > 0;
+    g_refresh = waits ? 1e6 / g_display_mhz : 1000 / 60.0;
+    const int own = (int)fmax(1, lround(target / g_refresh));  // refreshes a frame takes at the target
+    const bool whole = fabs(target - own * g_refresh) < 0.05 * g_refresh;
     bool hold_up = false;  // (20 -> 30 fps this time: the factor was set to fit it already)
     if (gpu) {
         if (g_hold_dt > 0 && g_hold_w < 0) g_hold_w = W;  // (the window's size changed: its step's time there)
@@ -286,24 +380,25 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         // held at 20 while the frames already come at 30 (every 33.3 ms) with G + W inside the 30 hold's budget (10%
         // to spare), 1 s in a row: it holds 30 again right away (no probe wait - unless the last step up was undone)
         int hvs = g_hold_dt > 0 ? hold_vsyncs() : 0;
-        double faster = (hvs - 1) * 1000 / 60.0;
-        bool met = hvs > 2 && avg_dt <= 1.05 * faster && avg_gpu <= faster * 0.87 * DYN_RAISE_FIT;
+        double faster = (hvs - 1) * g_refresh;
+        bool met = hvs > own + 1 && avg_dt <= 1.05 * faster && avg_gpu <= faster * DYN_BUSY * DYN_RAISE_FIT;
         g_hold_met_votes = met ? g_hold_met_votes + 1 : 0;
         if (g_hold_dt > 0 && g_ref_pending) g_ref_g = G, g_ref_pending = false;  // (the first measure at a new factor)
         if (g_hold_dt > 0 && g_ref_g > 0) {
             // the next faster rate: 20 -> 30 fps, 30 -> looking for 60; the floor must fit it with room, 2 s in a row
             double g_floor = g_floor_g * G / g_ref_g;
-            int vs = hvs;
-            double up_budget = vs > 2 ? (vs - 1) * 1000 / 60.0 * 0.87 : DYN_BUDGET;
+            int vs = hvs;  // (the fewest refreshes the floor fits; one less than now to look at)
+            while (vs > own + 2 && g_floor + W <= (vs - 2) * g_refresh * DYN_BUSY * DYN_HOLD_UP_FIT) vs--;
+            double up_budget = vs > own + 1 ? (vs - 1) * g_refresh * DYN_BUSY : target_budget;
             bool room = g_floor + W <= up_budget * DYN_HOLD_UP_FIT;
             g_hold_up_votes = room ? g_hold_up_votes + 1 : 0;
             bool met_now = met && g_hold_met_votes >= 2 && (g_probe_wait <= 10.0 || now >= g_probe_at);
             if ((room && g_hold_up_votes >= 4 && now >= g_probe_at) || met_now) {
                 g_hold_up_votes = g_hold_miss = g_hold_met_votes = 0;
-                if (vs > 2) {
-                    g_hold_dt = (vs - 1) * 1000 / 60.0;
+                if (vs > own + 1) {
+                    g_hold_dt = (vs - 1) * g_refresh;
                     g_hold_up_at = now, g_probe_at = now + g_probe_wait;
-                    double to = fmin(g_dyn, dyn_fit(G, W, g_hold_dt * 0.87 * DYN_RAISE_FIT));
+                    double to = fmin(g_dyn, dyn_fit(G, W, g_hold_dt * DYN_BUSY * DYN_RAISE_FIT));
                     if (met_now)
                         LOG("[dynres] frames already meet %.0f fps (every %.1f ms, game %.1f + window %.1f ms at %.2f): holding "
                             "%.0f fps\n", 1000 / g_hold_dt, avg_dt, G, W, g_dyn, 1000 / g_hold_dt);
@@ -313,8 +408,8 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
                     if (to != g_dyn) g_floor_g *= G / g_ref_g, g_ref_pending = true, g_dyn = to;
                     hold_up = true;
                 } else {
-                    LOG("[dynres] the floor would fit 60 fps now (game %.1f ms at %.2f: ~%.1f at %.2f, window %.1f): looking for it\n",
-                        G, g_dyn, g_floor, g_dyn_floor, W);
+                    LOG("[dynres] the floor would fit %.0f fps now (game %.1f ms at %.2f: ~%.1f at %.2f, window %.1f): looking for it\n",
+                        1000 / target, G, g_dyn, g_floor, g_dyn_floor, W);
                     g_hold_dt = 0, g_probing = true, g_probe_start = now, g_probe_good = 0;
                 }
             }
@@ -328,69 +423,90 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         // lighter) or 2 minutes have passed: a hold that is real (SMAA + FSR 1 at 1080p on the UHD 770) probes rarely.
         double floor_gw = g_ref_g > 0 ? g_floor_g * G / g_ref_g + W : -1;
         bool probe_ok = now - g_probe_fail_at > 120.0 || (floor_gw > 0 && floor_gw < 0.9 * g_probe_fail_gw);
-        if (g_hold_dt > 0 && !hold_up && hold_vsyncs() == 2 && avg_gpu < 0.7 * g_hold_dt && now >= g_probe_at && probe_ok) {
-            LOG("[dynres] held at 30 with the GPU %.0f%% busy (game %.1f + window %.1f ms at %.2f): its clock may be down, "
-                "trying 60 at %.2f\n", 100 * avg_gpu / g_hold_dt, G, W, g_dyn, g_dyn_floor);
+        if (g_hold_dt > 0 && !hold_up && hold_vsyncs() == own + 1 && (avg_gpu < 0.7 * g_hold_dt || g_times > 0) && now >= g_probe_at && probe_ok) {
+            LOG("[dynres] held at %.0f with the GPU %.0f%% busy (game %.1f + window %.1f ms at %.2f): its clock may be down, "
+                "trying %.0f at %.2f\n", 1000 / g_hold_dt, 100 * avg_gpu / g_hold_dt, G, W, g_dyn, 1000 / target, g_dyn_floor);
             g_hold_dt = 0, g_probing = true, g_probe_start = now, g_probe_good = 0;
             g_hold_up_votes = g_hold_miss = g_hold_met_votes = 0;
             g_probe_from = g_dyn, g_dyn = g_dyn_floor;
         }
-        if (g_hold_dt > 0) budget = g_hold_dt * 0.87;
+        if (g_hold_dt > 0) budget = g_hold_dt * DYN_BUSY;
         // 60 out of reach at the floor and the frames wait for the display: lower gains nothing, hold that frame rate
         // (whole refreshes of a 60 Hz display: a floor that alternates 1 and 2 of them - 40 fps - beats 30 at a higher
         // factor; at most 3 refreshes, 20 fps)
-        double vsyncs = fmin(floor(avg_dt / (1000 / 60.0) + 0.1), DYN_HOLD_MAX);
+        double vsyncs = fmin(floor(avg_dt / g_refresh + 0.1), floor(DYN_HOLD_MAX / g_refresh));
         static int votes;  // (two half seconds in a row)
-        bool held_back = g_hold_dt == 0 && (!dyn_frames_decide() || g_out_frame_vsyncs <= 0 || iv == 1) && at_floor() && avg_gpu > DYN_BUDGET && vsyncs >= 2 && avg_dt >= 1.25 * avg_gpu &&
+        bool held_back = g_hold_dt == 0 && whole && at_floor() && avg_gpu > target_budget && vsyncs > own && avg_dt >= 1.25 * avg_gpu &&
                          now - g_probe_start >= 1.5;  // (a probe: the clock comes back up first)
         votes = held_back ? votes + 1 : 0;
         if (held_back && votes >= 2) {
-            g_hold_dt = vsyncs * 1000 / 60.0, g_hold_w = W;
+            g_hold_dt = vsyncs * g_refresh, g_hold_w = W;
             g_floor_g = g_ref_g = G, g_ref_pending = false;
             g_hold_miss = g_hold_up_votes = g_hold_met_votes = 0;
             // a probe that failed, or one met a moment ago that didn't last: wait longer for the next
             if (g_probing || now - g_probe_ok_at < 30.0) g_probe_wait = fmin(g_probe_wait * 2, DYN_PROBE_MAX);
             if (g_probing && now - g_probe_start < 5.0) g_probe_fail_gw = G + W, g_probe_fail_at = now;
             if (g_probing && now - g_probe_start < 5.0 && g_probe_from > g_dyn) {  // (a probe failed: the hold's factor again)
-                LOG("[dynres] 60 fps didn't fit: back to %.2f\n", g_probe_from);
+                LOG("[dynres] %.0f fps didn't fit: back to %.2f\n", 1000 / target, g_probe_from);
                 g_ref_pending = true;  // (the floor's G as just measured; G's reference at that factor next)
                 g_dyn = g_probe_from;
             }
             g_probing = false;
             g_probe_at = now + g_probe_wait;
-            budget = g_hold_dt * 0.87;
-            if (W >= 0.4 * 1000 / 60.0 || W >= G)
-                LOG("[dynres] window step %.1f ms is the limit (game %.1f ms at %.2f, a frame every %.1f ms): 60 fps out of "
-                    "reach, holding %.0f fps; the factor goes up while G + W fits %.1f ms\n", W, G, g_dyn, avg_dt,
+            budget = g_hold_dt * DYN_BUSY;
+            if (W >= 0.4 * target || W >= G)
+                LOG("[dynres] window step %.1f ms is the limit (game %.1f ms at %.2f, a frame every %.1f ms): %.0f fps out of "
+                    "reach, holding %.0f fps; the factor goes up while G + W fits %.1f ms\n", W, G, g_dyn, avg_dt, 1000 / target,
                     1000 / g_hold_dt, budget);
             else
-                LOG("[dynres] game %.1f + window %.1f ms at %.2f (a frame every %.1f ms): 60 fps out of reach, holding %.0f "
-                    "fps; the factor goes up while G + W fits %.1f ms\n", G, W, g_dyn, avg_dt, 1000 / g_hold_dt, budget);
+                LOG("[dynres] game %.1f + window %.1f ms at %.2f (a frame every %.1f ms): %.0f fps out of reach, holding %.0f "
+                    "fps; the factor goes up while G + W fits %.1f ms\n", G, W, g_dyn, avg_dt, 1000 / target, 1000 / g_hold_dt, budget);
         }
         // a probe met 60: two decisions in a row (one could be the game's own frames before its 30 fps mode ends)
-        g_probe_good = g_probing && g_hold_dt == 0 && avg_gpu <= DYN_BUDGET && avg_dt < 20 ? g_probe_good + 1 : 0;
+        g_probe_good = g_probing && g_hold_dt == 0 && avg_gpu <= target_budget && avg_dt < 1.2 * target ? g_probe_good + 1 : 0;
         if (g_probe_good >= 2) g_probing = false, g_probe_good = 0, g_probe_ok_at = now, g_probe_wait = 10.0;
     }
     bool slow = gpu ? avg_gpu > budget : avg_dt > 17.4 * iv;
-    const double interval = iv * 1000 / 60;
-    const bool by_frames = gpu && dyn_frames_decide() && g_out_frame_vsyncs > 0 && g_hold_dt == 0;  // (a frame limit: see the top)
+    const double interval = g_hold_dt > 0 ? g_hold_dt : target;
     static double last_iv;
     if (iv != last_iv) dyn_forget_sizes(), last_iv = iv;
-    if (by_frames) {
-        const bool late = avg_dt > DYN_LATE * interval;
-        slow = late && (avg_gpu > 0.8 * avg_dt || avg_gpu > budget);
+    const bool late = avg_dt > DYN_LATE * interval;
+    const double busy = gpu ? avg_gpu / avg_dt : 0;
+    // Late frames, and the GPU is the reason: busy for most of them, or - with vsync - its work alone takes longer than a frame may
+    // (18 ms at 60 Hz wait for the next refresh: of 33 ms that looks half idle)
+    const bool why = busy > DYN_WHY || (waits && avg_gpu > budget && avg_dt >= 1.25 * avg_gpu);
+    if (gpu) dyn_learn(G, avg_gpu, interval, late);
+    // (a clock that follows the load doesn't leave a GPU like this for long)
+    g_light = gpu && !late && g_dyn < 1 && busy > 0.5 && busy < 0.8 ? g_light + 1 : 0;
+    if (g_light >= 4 && g_times == 0) {
+        g_times = -1;
+        LOG("[dynres] on time with the GPU %.0f%% busy: its times hold, they decide\n", 100 * busy);
+    }
+    double heaviest = 0;
+    if (gpu) {
+        g_load[g_loads++ % DYN_LOADS] = G / dyn_cost(g_dyn);
+        for (int i = 0; i < DYN_LOADS; i++) heaviest = fmax(heaviest, g_load[i]);
+    }
+    const bool by_frames = gpu && dyn_frames_decide();  // (see the top)
+    bool cpu = false;  // late for another reason: a smaller picture gains nothing
+    if (gpu) {
+        cpu = late && !why;
+        slow = by_frames ? late && why : slow && !cpu;
+    }
+    if (gpu && g_hold_dt == 0) {
         if (!late) g_fall_f = 0;
-        else if (g_fall_f > g_dyn && (at_floor() || g_dyn <= g_fall_f - 2 * DYN_STEP + 1e-6) && avg_dt > DYN_VAIN * g_fall_dt &&
-                 avg_dt < 1.1 * g_fall_dt && avg_gpu > 0.85 * g_fall_gpu) {
+        else if (g_fall_f > g_dyn && avg_dt > DYN_VAIN * g_fall_dt && avg_dt < 1.1 * g_fall_dt &&
+                 (cpu || ((at_floor() || g_dyn <= g_fall_f - 2 * DYN_STEP + 1e-6) && avg_gpu > 0.85 * g_fall_gpu && busy < 0.93))) {
             LOG("[dynres] %.2f -> %.2f left a frame at %.1f ms (%.1f): gained nothing, back to %.2f\n", g_fall_f, g_dyn, avg_dt,
                 g_fall_dt, g_fall_f);
             g_dyn = g_fall_f, g_fall_f = 0;
             g_vain_wait = g_vain_until > 0 && now - g_vain_until < 30 ? fmin(g_vain_wait * 2, 240) : DYN_VAIN_WAIT;
-            g_vain_until = now + g_vain_wait, g_vain_dt = 1.1 * avg_dt;
+            g_vain_until = now + g_vain_wait, g_vain_dt = avg_dt, g_vain_busy = g_fall_gpu / g_fall_dt;
             g_fail_f = 2, g_fail_at = 0, g_fail_wait = DYN_FAIL_WAIT;
             g_dyn_good = 0, g_down_hist = 0, g_down_fast_votes = 0;
         }
-        if (now < g_vain_until && avg_dt < g_vain_dt) slow = false;
+        // (... until the frames take longer or less long, or the GPU is busier than it was)
+        if (late && now < g_vain_until && avg_dt < 1.1 * g_vain_dt && avg_dt > 0.9 * g_vain_dt && busy < g_vain_busy + 0.06) slow = false, cpu = true;
         // (the size that failed held for half a minute this time: forgotten)
         if (!late && g_dyn >= g_fail_f - 1e-6 && now - fmax(g_dyn_last_raise, g_fail_at) > 30) g_fail_f = 2, g_fail_at = 0, g_fail_wait = DYN_FAIL_WAIT;
     }
@@ -401,12 +517,12 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         g_hold_miss = slow && !hold_up ? g_hold_miss + 1 : 0;
         if (slow && at_floor() && g_hold_miss >= 3) {  // nothing lower: the hold steps down (30 -> 20 fps)
             int vs = hold_vsyncs();
-            if (vs < DYN_HOLD_MAX) {
+            if ((vs + 1) * g_refresh < DYN_HOLD_MAX) {
                 LOG("[dynres] game %.1f + window %.1f ms at %.2f misses the %.0f fps hold's %.1f ms (a frame every %.1f ms): "
-                    "holding %.0f fps\n", G, W, g_dyn, 1000 / g_hold_dt, budget, avg_dt, 60.0 / (vs + 1));
+                    "holding %.0f fps\n", G, W, g_dyn, 1000 / g_hold_dt, budget, avg_dt, 1000 / ((vs + 1) * g_refresh));
                 if (now - g_hold_up_at < 30.0) g_probe_wait = fmin(g_probe_wait * 2, DYN_PROBE_MAX);  // (the step up didn't hold)
-                g_hold_dt = (vs + 1) * 1000 / 60.0;
-                budget = g_hold_dt * 0.87;
+                g_hold_dt = (vs + 1) * g_refresh;
+                budget = g_hold_dt * DYN_BUSY;
                 g_floor_g = g_ref_g = G, g_ref_pending = false;
                 g_probe_at = now + g_probe_wait;
                 g_hold_up_votes = 0;
@@ -423,15 +539,17 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     // frames missing 60 outright (G + W over a whole refresh) acts sooner.
     bool must = false;
     if (g_hold_dt == 0 && !hold_wait) {
-        bool over = slow || (gpu && !by_frames && avg_dt > 20.0 && avg_gpu > 0.8 * budget);
+        bool over = slow || (gpu && !by_frames && !cpu && avg_dt > 1.2 * target && avg_gpu > 0.8 * budget);
         if (over && !slow) slow = true;  // (the steps below go by `slow`)
         g_down_hist = (g_down_hist << 1 | over) & 15;
         memmove(g_down_gw + 1, g_down_gw, 3 * sizeof *g_down_gw);
         g_down_gw[0] = gpu ? avg_gpu : 0;
         double mean4 = (g_down_gw[0] + g_down_gw[1] + g_down_gw[2] + g_down_gw[3]) / 4;
-        bool missing = by_frames ? slow : gpu ? avg_gpu > budget / 0.87 : avg_dt > 20.0;
+        bool missing = by_frames ? slow : gpu ? slow && avg_gpu > target : avg_dt > 20.0;
         g_down_fast_votes = missing ? g_down_fast_votes + 1 : 0;
-        must = __builtin_popcount(g_down_hist) >= DYN_DOWN_VOTES || g_down_fast_votes >= DYN_DOWN_FAST ||
+        // (a trial that failed, or far too much: at once)
+        must = (missing && (g_trial_f > 0 || avg_gpu > 1.3 * target)) ||
+               __builtin_popcount(g_down_hist) >= DYN_DOWN_VOTES || g_down_fast_votes >= DYN_DOWN_FAST ||
                (slow && !by_frames && g_down_gw[3] > 0 && mean4 > 0.95 * budget);
     }
     if (slow && !at_floor() && g_hold_dt == 0 && !hold_wait && !must) g_dyn_good = 0;  // (over: waiting to be sure)
@@ -441,13 +559,13 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         if (gpu && G > 0) {  // straight to where G + W is predicted to fit, with the room a raise would need (G and W of
                              // the last second: one half second's peak would overshoot it, and a raise would follow)
             double g2 = g_prev_G > 0 ? (G + g_prev_G) / 2 : G, w2 = g_prev_G > 0 ? (W + g_prev_W) / 2 : W;
-            down = fmin(down, by_frames ? dyn_fit(g2, w2, interval * DYN_LATE_FIT) : g_hold_dt > 0 ? dyn_fit(g2, w2, budget * DYN_RAISE_FIT) : dyn_fit(g2 / DYN_UP_FIT, w2, budget));
+            down = fmin(down, by_frames && g_times > 0 ? dyn_fit(g2, w2, interval * DYN_LATE_FIT) : g_hold_dt > 0 ? dyn_fit(g2, w2, budget * DYN_RAISE_FIT) : dyn_fit(g2 / (g_fix_known ? DYN_KNOWN_FIT : DYN_UP_FIT), w2, budget));
             down = fmax(down, g_dyn - DYN_MAX_DOWN);
+            if (g_trial_f > 0) down = fmax(down, g_trial_f);  // (a trial: that size did)
         }
+        if (late && g_hold_dt == 0 && !(g_fall_f > 0)) g_fall_f = g_dyn, g_fall_dt = avg_dt, g_fall_gpu = avg_gpu;
         if (by_frames) {  // (the same size, or one under it, failed again: longer until the next try)
-            g_fail_wait = g_dyn <= g_fail_f + 1e-6 && g_fail_at > 0 ? fmin(g_fail_wait * 2, 120) : DYN_FAIL_WAIT;
-            g_fail_f = g_dyn, g_fail_at = now;
-            if (!(g_fall_f > 0)) g_fall_f = g_dyn, g_fall_dt = avg_dt, g_fall_gpu = avg_gpu;
+            dyn_failed(now);
         }
         g_dyn = fmax(g_dyn_floor, down);
         g_dyn_good = 0;
@@ -455,32 +573,42 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         memset(g_down_gw, 0, sizeof g_down_gw);
         // the raise didn't hold (spikes can't undo one any more: they're not in the measure)
         if (now - g_dyn_last_raise < 30.0) g_dyn_raise_wait = fmin(g_dyn_raise_wait * 2, 60.0);
-        g_dyn_last_lower = now;
+        g_dyn_last_lower = now, g_trial_f = 0;
         g_dyn_raise_at = now + g_dyn_raise_wait;
     } else if (g_dyn < 1.0) {
         // headroom for a while (every decision of it), and not too soon after the last change. With GPU timing: the
         // next step is predicted to fit with room (G scales with the area); without: frames at 60
         double up = dyn_grid(g_dyn + DYN_STEP);
-        double g_up = G * (up / g_dyn) * (up / g_dyn);
-        // (the frames decide: on time, or late for another reason than the GPU, whose times fit then)
-        bool fits = by_frames ? avg_dt <= DYN_LATE * interval || (!slow && g_up / DYN_UP_FIT + W <= budget) : !gpu ? avg_dt < 16.9 * iv : g_hold_dt > 0 ? g_up + W <= budget * DYN_RAISE_FIT : g_up / DYN_UP_FIT + W <= budget;
+        double g_up = G * dyn_cost(up) / dyn_cost(g_dyn);
+        // (late for another reason than the GPU: what fits into the frames as they come does no harm)
+        const double most = cpu ? fmax(budget, avg_dt * DYN_BUSY) : budget;
+        if (g_fix_known) g_up = heaviest * dyn_cost(up) / DYN_MOST_FIT;
+        else g_up /= DYN_UP_FIT;
+        bool fits = !gpu ? avg_dt < 16.9 * iv : g_hold_dt > 0 ? G * dyn_cost(up) / dyn_cost(g_dyn) + W <= budget * DYN_RAISE_FIT : g_up + W <= most;
+        // On time with a GPU that may only look full: try it. (Times that hold may hold no longer: seldom)
+        const bool see = gpu && !by_frames && !fits && !late && g_hold_dt == 0 && now - g_see_from > g_see_wait;
+        const bool trial = (by_frames && !fits && (!late || cpu)) || see;
         // (a decision with spikes - a level loading, a fade, a cutscene starting - says little about the scene ahead:
         // it starts the count over, so a raise doesn't come from a light loading screen)
-        g_dyn_good = fits && !spikes ? g_dyn_good + 1 : 0;
-        bool room = fits && (by_frames ? g_dyn_good >= DYN_TRIAL_VOTES && (up < g_fail_f - 1e-6 || now >= g_fail_at + g_fail_wait)
-                                       : g_dyn_good >= DYN_UP_VOTES && now >= g_dyn_raise_at);
+        g_dyn_good = (fits || trial) && !spikes ? g_dyn_good + 1 : 0;
+        bool room = by_frames || see ? g_dyn_good >= (g_times > 0 ? DYN_TRIAL_VOTES : DYN_UP_VOTES) && (up < g_fail_f - 1e-6 || now >= g_fail_at + g_fail_wait)
+                              : g_dyn_good >= DYN_UP_VOTES && now >= g_dyn_raise_at;
         if (room) {
+            g_trial_f = (by_frames || see) && g_hold_dt == 0 ? g_dyn : 0, g_trial_late = 0;
+            if (see) g_see_wait = fmin(g_see_wait * 2, 960);
             g_dyn = up, g_dyn_good = 0, g_down_hist = 0, g_dyn_last_raise = now, g_dyn_raise_at = now + g_dyn_raise_wait;
             memset(g_down_gw, 0, sizeof g_down_gw);
         }
         else if (now - g_dyn_last_lower > 60.0 && g_dyn_raise_wait > DYN_RAISE_WAIT) g_dyn_raise_wait = DYN_RAISE_WAIT;  // (a minute of calm: forget the hunting)
     }
     g_dyn = dyn_grid(g_dyn);
+    if (g_dyn != prev && gpu) g_step.on = !g_probing, g_step.interval = g_hold_dt > 0 ? g_hold_dt : target, g_step.on_time = !late, g_step.f = prev, g_step.G = G, g_step.gw = avg_gpu;
+    if (g_trial_f > 0 && now - g_dyn_last_raise > 5) g_trial_f = 0;  // (it held)
     g_prev_G = gpu && g_dyn == prev ? G : -1, g_prev_W = W;  // (a change: the next decision measures the new factor)
     if (gpu && g_hold_dt > 0 && g_dyn != prev && !g_ref_pending && g_ref_g > 0)  // the floor's G as of now; G's new reference next time
         g_floor_g *= G / g_ref_g, g_ref_pending = true;
     if (g_dyn != prev || log) {
-        if (g_dyn != prev) g_dyn_cool_until = now + 1.0;
+        if (g_dyn != prev) g_dyn_cool_until = now + 1.0, g_see_from = now;
         char split[320] = "";
         if (g_split_n) {  // (Vulkan) per frame: GPU by part, and where the CPU waited
             double n = g_split_n, nf = g_split.frames > 0 ? g_split.frames : n;
@@ -521,6 +649,8 @@ double output_scale_up_share(void) {
     }
     return fmin(fmax(f, least), 1 - 2 / fmax(last_h, 100));
 }
+// (F1 > Show FPS) the share of the full width and height the game is drawn at now; 0: not Dynamic
+double output_scale_dynamic_share(void) { return g_dyn_up ? output_scale_up_share() : g_settings.res_mode == RES_DYNAMIC && !g_up ? g_dyn : 0; }
 // The game's own image is 1280x720 (handheld), not 1920x1080: as its last picture was, which follows the mode it was told
 // a frame or two later when that changes in play (services/am.c am_mode_frame)
 bool output_scale_handheld(void) {
