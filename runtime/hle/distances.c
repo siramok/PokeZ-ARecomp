@@ -30,7 +30,7 @@ enum { B_AREAS = 0x208, B_END = 0x210, B_BOX = 0x260, AREA_SIZE = 0xb0, A_IN = 0
 enum { LEVELS_A = 0x1090470, LEVELS_B = 0x109017c, CULLING = 0x1090d3c, NO_LEVELS = 0x3ed1928, NO_CULLING = 0x3ed1938 };
 #define AT(type, a) (*(type *)(uintptr_t)(a))
 
-static GuestFn g_spawner, g_group, g_blocks, g_levels_a, g_levels_b, g_culling;  // (their bodies: codehooks_entry)
+static GuestFn g_spawner, g_group, g_blocks, g_levels_a, g_levels_b, g_culling, g_pools;  // (their bodies: codehooks_entry)
 static bool g_tried, g_live;
 extern int g_popin_appear, g_popin_load, g_drawdist_pct;  // (runtime/services/fs.c: what this session's files hold)
 static float appear_factor(void) { return (float)g_settings.appear_dist / g_popin_appear; }
@@ -71,7 +71,7 @@ static Known g_known[8192];
 static _Atomic uint32_t g_now;  // (frames)
 enum { LONG_AGO = 1800, ASK_AGAIN = 30 };
 RT_ON_RESET(distances_reset) {
-    g_spawner = g_group = g_blocks = g_levels_a = g_levels_b = g_culling = NULL, g_tried = g_live = false;
+    g_spawner = g_group = g_blocks = g_levels_a = g_levels_b = g_culling = g_pools = NULL, g_tried = g_live = false;
     memset(g_known, 0, sizeof g_known);
 }
 
@@ -275,6 +275,37 @@ bool distances_live(void) {
 }
 // The appear distance people are played with now (runtime/hle/characters.c)
 int distances_appear(void) { return g_live ? g_settings.appear_dist : g_popin_appear; }
+
+// ---- Memory for models ----
+// All models (vertices, indices, skinned vertices, the culling's tables) lie in one pool of 245 MB, made at the game's start.
+// In a street 105 MB of it are in use at the game's own distances, 171 at 3x; at the canal 233 at 3x. A buffer that no longer
+// fits gets a pool of its own from the game's general memory (0x74...), which the renderer's window onto the guest memory
+// doesn't cover: models draw broken over the whole picture, or not at all, and the shadows take 30 ms and more (#499). So the
+// pool gets 512 MB from the start, whatever the distances are then: they can be turned up while playing.
+// The sizes of the three pools (models, textures, uniforms) are the first three words of the settings the function gets.
+// LARECOMP_MODEL_MEMORY=<MB>: another size, 0: the game's own (tests: a small one makes it overflow).
+enum { POOLS_MAKE = 0x18a1590, MODEL_MEMORY = 245 << 20, MODEL_MEMORY_MB = 512 };
+static const uint32_t g_pools_code[5] = {0xd10143ff, 0xa9027bfd, 0xa90357f6, 0xa9044ff4, 0x910083fd};
+static uint64_t model_memory(void) {
+    const char *e = ENV("LARECOMP_MODEL_MEMORY");
+    long mb = e ? atol(e) : MODEL_MEMORY_MB;
+    return mb > 0 && mb <= 1024 ? (uint64_t)mb << 20 : 0;
+}
+static void pools_make(Cpu *c) {
+    uint64_t *size = &AT(uint64_t, c->x[1]), was = *size, want = model_memory();
+    if (was != MODEL_MEMORY || !want) { g_pools(c); return; }
+    LOG("[distances] memory for models: %llu MB instead of %llu\n", (unsigned long long)(want >> 20), (unsigned long long)(was >> 20));
+    *size = want;
+    g_pools(c);
+    *size = was;
+}
+// At the graphics device's start (runtime/nvn/objects.c), before the game makes its pools: once a boot
+void distances_boot(void) {
+    extern bool effects_supported(void), codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
+    uint64_t at = g_modules[0].base + POOLS_MAKE;
+    if (g_pools || !model_memory() || !effects_supported() || memcmp((const void *)(uintptr_t)at, g_pools_code, sizeof g_pools_code)) return;
+    if (!codehooks_entry_body(at, pools_make, &g_pools)) LOG("[distances] memory for models: not hooked\n");
+}
 
 // Each frame (runtime/hle/widescreen.c, the present): hooked the first time it is needed, until the next boot
 void distances_frame(void) {

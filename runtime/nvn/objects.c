@@ -47,6 +47,8 @@ NVN(nvnDeviceInitialize) {
         shader_prep_boot(g_romfs_dir);  // (LARECOMP_SHADER_PREP=1, tests: what the start screen's setup does)
     }
     LOG("[nvn] device initialized\n");
+    extern void distances_boot(void);
+    distances_boot();  // (Pokémon Z-A: more memory for models, before the game makes its pools)
     RET(1);
 }
 NVN(nvnDeviceFinalize) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnDeviceFinalize\n"); }
