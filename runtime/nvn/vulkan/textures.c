@@ -907,11 +907,28 @@ static bool hd_read_png(const char *path, HdData *o) {
     return true;
 }
 
+// Pokémon Z-A's move panel mixes a move's two colours by a mask (btl_app_waza_gauge_mask_01, BC5: the same shape in both
+// channels), drawn opaque. The packs made up to v0.1.34 have the first channel white all over: every move was blue, and pink
+// once one was chosen (#498). The second is right, so it is copied over the first, here in memory: the picture hd_pack.py
+// makes now, and nobody has to make the pack again (its all_white is the same test).
+static void hd_mend_mask(uint64_t h, HdData *d) {
+    if (h != 0x4d6b3546ad6582bdull || d->vf != VK_FORMAT_BC5_UNORM_BLOCK) return;
+    static const uint8_t none[6];
+    uint8_t *b = d->buf + d->off, *end = b + d->total;
+    for (const uint8_t *p = b; p < end; p += 16)  // (the first channel's block: its first level, and every texel takes it)
+        if (p[0] != 255 || memcmp(p + 2, none, sizeof none)) return;
+    for (uint8_t *p = b; p < end; p += 16) memcpy(p, p + 8, 8);
+    LOG("[tex] HD %016llx: the move panel's mask as older packs have it, mended (#498)\n", (unsigned long long)h);
+}
+
 // <folder>/<hash>.dds, else <folder>/<hash>.png (a .dds is preferred when both are there)
 static bool hd_read(uint64_t h, const char *folder, HdData *o) {
     char path[440];
     snprintf(path, sizeof path, "%s/%016llx.dds", folder, (unsigned long long)h);
-    if (hd_read_dds(path, o)) return true;
+    if (hd_read_dds(path, o)) {
+        hd_mend_mask(h, o);
+        return true;
+    }
     snprintf(path, sizeof path, "%s/%016llx.png", folder, (unsigned long long)h);
     return hd_read_png(path, o);
 }

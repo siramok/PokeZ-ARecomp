@@ -192,6 +192,18 @@ def dds_info(path):
         return None
 
 
+MOVE_MASK = 0x4d6b3546ad6582bd  # (btl_app_waza_gauge_mask_01: see Job)
+
+
+def all_white(path):
+    """is a BC5 file's first channel 255 everywhere? The move panel's mask is, in the packs made up to v0.1.34"""
+    try:
+        with open(path, 'rb') as f: b = np.frombuffer(f.read()[148:], np.uint8)
+    except OSError: return False
+    # (as texconv and hd_encode.cpp write a block of one level: that level first, and each texel takes it)
+    return len(b) > 0 and len(b) % 16 == 0 and bool((b.reshape(-1, 16)[:, 0] == 255).all() and (b.reshape(-1, 16)[:, 2:8] == 0).all())
+
+
 def made_by(path):
     """'ours', 'older' (without the mark, but with the header this file wrote before there was one: older() says if it is
     ours) or None. A player's own texture can be in the pack's folder, under the same name: only ours are replaced or
@@ -486,8 +498,10 @@ class Job:
         s.pads = [None, None]
         s.holes = False
         if cls == 'shape':
-            # (two channels: grey and alpha)
-            s.shape = [a[..., 0]] if a.shape[2] == 1 else [spread(np.repeat(a[..., :1], 3, 2), a[..., 1] >= 8)[..., 0], a[..., 1]]
+            # (two channels: grey and alpha. The same twice is a mask: its black is seen, under alpha 0 too - the move panel
+            # draws it opaque, as one of a move's two colours. Filled like a cut-out, it made every move blue: #498)
+            s.shape = [a[..., 0]] if a.shape[2] == 1 else [a[..., 0], a[..., 1]] if (a[..., 0] == a[..., 1]).all() else \
+                      [spread(np.repeat(a[..., :1], 3, 2), a[..., 1] >= 8)[..., 0], a[..., 1]]
             return
         rgb, s.alpha = a[..., :3], a[..., 3]
         s.holes = bool(s.alpha.min() < 255)
@@ -813,6 +827,7 @@ class Maker:
 
     def is_done(s, pic, look):
         i = dds_info(s.file(pic))
+        if pic.hash == MOVE_MASK and i and i[2] == 83 and all_white(s.file(pic)): return False  # (made wrong, #498: again)
         return bool(i) and i[:2] == (pic.w * look.keep, pic.h * look.keep)
 
     def other_model(s, pic, look):
