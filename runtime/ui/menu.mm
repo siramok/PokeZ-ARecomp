@@ -576,8 +576,10 @@ extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
 extern "C" bool output_scale_handheld(void);
 extern "C" void output_scale_size(double *w, double *h);
+extern "C" double output_scale_lowest(double lines, bool up, int pct);
 #ifndef __APPLE__
 extern "C" bool vk_taa_upscaling(void);
+extern "C" double vk_dlaa_least_share(void);
 #endif
 
 #ifndef __APPLE__
