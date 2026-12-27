@@ -8849,6 +8849,59 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     dispatch_compute_(gx, gy, gz);
     args_trace("dispatch", st.program ? st.program->stages[5].code_addr : 0);
 }
+// TEST LARECOMP_DROPS_LOG=1: the particles of the larger emitters (16 to 199 groups) as the CPU sees them in the game's own buffers at
+// each dispatch, every 100 frames in one line. Storage 0: place and rotation, 1: speed and time of birth, 3: size and opacity
+static void drops_log(uint32_t gx) {
+    static int on = -1;
+    if (on < 0) on = getenv("LARECOMP_DROPS_LOG") != NULL;
+    if (!on || gx < 16 || gx >= 200) return;
+    enum { EM = 32, N = 1024 };
+    static uint64_t addr[EM], last, looks, moved, still, fresh, nan_, zero, inring; static double fall;
+    static float (*was)[N][4]; static int ne; static float lo[4][4], hi[4][4];
+    if (!was) was = calloc(EM, sizeof *was);
+    if (!looks) for (int b = 0; b < 4; b++) for (int c = 0; c < 4; c++) lo[b][c] = 1e30f, hi[b][c] = -1e30f;
+    uint64_t f = renderer_present_count(), a = st.sbuf[5][0].addr;
+    if (!a || st.sbuf[5][0].size < 256) return;
+    int k = 0; while (k < ne && addr[k] != a) k++;
+    if (k == EM) return;
+    uint32_t n = (uint32_t)(st.sbuf[5][0].size / 16); if (n > N) n = N;
+    static float now[N][4]; memcpy(now, (const void *)(uintptr_t)a, n * 16);
+    for (int b = 0; b < 4; b++) {
+        const float (*v)[4] = (const float (*)[4])(uintptr_t)st.sbuf[5][b].addr;
+        if (b == 2 || !v || st.sbuf[5][b].size < n * 16) continue;
+        for (uint32_t i = 0; i < n; i++) {
+            if (now[i][0] == 0 && now[i][1] == 0 && now[i][2] == 0) continue;
+            for (int c = 0; c < 4; c++) { float x = v[i][c]; if (x != x || x - x != 0) nan_++; else { if (x < lo[b][c]) lo[b][c] = x; if (x > hi[b][c]) hi[b][c] = x; } }
+        }
+    }
+    if (k == ne) addr[ne++] = a;
+    else for (uint32_t i = 0; i < n; i++) {
+        const float *w = was[k][i], *v = now[i];
+        if (v[0] == 0 && v[1] == 0 && v[2] == 0) { zero++; continue; }
+        double d = (double)v[1] - (double)w[1];
+        if (!memcmp(v, w, 12)) still++; else if (fabs(d) < 1.5 && fabsf(v[0] - w[0]) < 1.5f) moved++, fall += d; else fresh++;
+    }
+    memcpy(was[k], now, n * 16);
+    looks++, inring += sbufs(5)[0].addr != a;
+    static int nub;
+    if (nub < 3) {
+        nub++;
+        LOG("[drops] frame %llu: program %llx, %u groups, uses memory %d, stores %d; uniform buffers:", (unsigned long long)f, (unsigned long long)st.program->stages[5].code_addr, gx, 1, 1);
+        for (int i = 0; i < 16; i++) if (st.ubuf[5][i].addr && st.ubuf[5][i].size) {
+            const float *u = (const float *)(uintptr_t)st.ubuf[5][i].addr; LOG(" ub%d %llx+%llx (%.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g)", i, (unsigned long long)st.ubuf[5][i].addr, (unsigned long long)st.ubuf[5][i].size, u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7]); }
+        LOG("\n[drops]   storage:");
+        for (int i = 0; i < 8; i++) LOG(" sb%d %llx+%llx > %llx", i, (unsigned long long)st.sbuf[5][i].addr, (unsigned long long)st.sbuf[5][i].size, (unsigned long long)sbufs(5)[i].addr);
+        LOG("\n");
+    }
+    if (f < last + 100) return;
+    LOG("[drops] frame %llu: %d emitters, %llu looks (%llu on copies), drops a look %.0f, moved %llu still %llu new %llu empty %llu not a number %llu, mean fall a frame %.4f | place x %.4g..%.4g y %.4g..%.4g z %.4g..%.4g w %.4g..%.4g"
+        " | speed x %.4g..%.4g y %.4g..%.4g z %.4g..%.4g born %.4g..%.4g | size %.4g..%.4g %.4g..%.4g %.4g..%.4g opacity %.4g..%.4g\n",
+        (unsigned long long)f, ne, (unsigned long long)looks, (unsigned long long)inring, (double)(moved + still + fresh) / (double)looks, (unsigned long long)moved, (unsigned long long)still, (unsigned long long)fresh,
+        (unsigned long long)zero, (unsigned long long)nan_, moved + still ? fall / (double)(moved + still) : 0.0,
+        lo[0][0], hi[0][0], lo[0][1], hi[0][1], lo[0][2], hi[0][2], lo[0][3], hi[0][3], lo[1][0], hi[1][0], lo[1][1], hi[1][1], lo[1][2], hi[1][2], lo[1][3], hi[1][3],
+        lo[3][0], hi[3][0], lo[3][1], hi[3][1], lo[3][2], hi[3][2], lo[3][3], hi[3][3]);
+    last = f, looks = moved = still = fresh = nan_ = zero = inring = 0, fall = 0; if (ne == EM) ne = 0;
+}
 static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     snap_reason = "compute"; snapshots_invalidate(NULL);
     if (pw_init() && st.program)
@@ -8886,6 +8939,7 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
     if (cp->si->uses_gmem) below_prepare(cb, cp->si->uses_gmem_store);
+    if (cp->si->uses_gmem) drops_log(gx);
     mr_cs = cp->records != 0;
     mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
     gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx gmem %d%s", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
