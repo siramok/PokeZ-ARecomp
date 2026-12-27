@@ -10490,11 +10490,9 @@ static void draw_(CmdRec *r, bool indexed) {
             // F1 > HUD width: over the world (not a frame laid out whole)
             bool hud = !g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL && scene_frame == fr && whole_frame != fr;
             extern int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint64_t frame);
-            // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
-            bool backing = za_pane && pr->fi->ntex <= 1 && b_lo[1] <= -0.99f && b_hi[1] <= 0 && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
             if ((at_l || at_r) && b > a + 0.01f && vp[2] > 0) {
                 // (a screen-wide one - not a panel at one edge, which play can show too - means a screen laid out whole)
-                if ((big || (at_l && at_r)) && !backing) whole_frame = fr;
+                if (big || (at_l && at_r)) whole_frame = fr;
                 // That side stretched out, its other edge (and the text and icons over it, other panes) where it was.
                 float vx = vp[0] * vp_sx + vp_ox, vw = vp[2] * vp_sx;
                 float L = at_l ? 0 : vx + (a + 1) * 0.5f * vw, R = at_r ? pw : vx + (b + 1) * 0.5f * vw;
