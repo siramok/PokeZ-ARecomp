@@ -574,6 +574,7 @@ extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/cont
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
+extern "C" double output_scale_dynamic_share(void);
 extern "C" bool output_scale_handheld(void);
 extern "C" void output_scale_size(double *w, double *h);
 extern "C" double output_scale_lowest(double lines, bool up, int pct);
@@ -1042,8 +1043,10 @@ static void row_fullscreen(bool in_game, bool la) {
 static void row_show_fps(bool in_game, bool la) {
     (void)in_game, (void)la;
     opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
-               TR("Shows the frames per second (FPS) in the top right corner.",
-                  "Mostra os quadros por segundo (FPS) no canto superior direito."));
+               TR("Shows the frames per second (FPS) in the top right corner. With dynamic resolution, also how large the "
+                  "game is drawn at the moment.",
+                  "Mostra os quadros por segundo (FPS) no canto superior direito. Com a resolução dinâmica, também o tamanho em "
+                  "que o jogo é desenhado no momento."));
 }
 
 static void row_frame_rate(bool in_game, bool la) {
@@ -2255,6 +2258,9 @@ static const char *fps_text(char *out, size_t cap) {
 #endif
     if (shown > 0) snprintf(out, cap, TR("%.0f fps (%.0f shown)", "%.0f fps (%.0f exibidos)"), own, shown);
     else snprintf(out, cap, "%.0f fps", game);
+    const double share = output_scale_dynamic_share();
+    const size_t n = strlen(out);
+    if (share > 0 && n < cap) snprintf(out + n, cap - n, TR(", drawn at %.0f%%", ", desenhado em %.0f%%"), share * 100);
     return out;
 }
 
