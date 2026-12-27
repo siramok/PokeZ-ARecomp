@@ -50,6 +50,7 @@ typedef struct {
     double up;           // > 0: an upscaler takes so many ms at any size (part of G)
     double from;         // Dynamic starts there (0: at 1)
     double lowest;       // (what is expected after 20 s) the mean factor at least
+    double end;          // ... and the factor at the end at least
     double highest;      // ... and at most (0: 1)
     double fps_min;      // ... frames per second at least, on the whole
     double steps;        // ... size changes a minute at most
@@ -265,6 +266,7 @@ int main(int argc, char **argv) {
     Result r = run(c, atoi(argv[1]) >= n);
     if (c->hz > 0) {
         check(r.f_mean >= c->lowest, "the size is as large as it could be");
+        check(r.f_end >= c->end - 1e-6, "the size is back up in the end");
         check(r.f_mean <= (c->highest > 0 ? c->highest : 1), "the size goes down as far as it must");
         check(r.fps_mean >= c->fps_min, "the frame rate");
         check(r.steps_min <= c->steps, "few size changes");
