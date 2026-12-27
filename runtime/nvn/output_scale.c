@@ -143,6 +143,7 @@ static double g_fall_f, g_fall_dt, g_fall_gpu;   // ... where the steps down und
 static double g_vain_until, g_vain_dt, g_vain_busy, g_vain_wait;  // ... no steps down until then, for frames about this long with the GPU so busy
 static double g_trial_f;                         // the last raise was a trial, from there (0: none)
 static int g_trial_late;                         // ... frames since then that missed a refresh
+static double g_trial_dt;                        // ... and what a frame took before it (late for the CPU's sake: no fault of the size)
 static double g_see_wait = DYN_SEE_WAIT, g_see_from;  // (from the last change on)
 static double g_ok_f;      // the size the last such try held at: on time there, whatever the GPU's times say (a desktop card with little to do
                            // lowers its clock a little: 10 ms of work look like 15)
@@ -331,7 +332,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         dt = 1000;
     }
     // (a trial that makes frame after frame miss a refresh ends before the next decision: with vsync that is half the rate)
-    if (g_trial_f > 0 && dt > 1.5 * g_target && dt <= 250 && ++g_trial_late >= 10) {
+    if (g_trial_f > 0 && dt > 1.5 * fmax(g_target, g_trial_dt) && dt <= 250 && ++g_trial_late >= 10) {
         LOG("[dynres] %.2f was tried and is too much: back to %.2f\n", g_dyn, g_trial_f);
         dyn_failed(now);
         if (!dyn_frames_decide()) dyn_disproved(now);
@@ -610,7 +611,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         bool room = by_frames || see ? g_dyn_good >= (g_times > 0 ? DYN_TRIAL_VOTES : DYN_UP_VOTES) && (up < g_fail_f - 1e-6 || now >= g_fail_at + g_fail_wait)
                               : g_dyn_good >= DYN_UP_VOTES && now >= g_dyn_raise_at;
         if (room) {
-            g_trial_f = (by_frames || see) && g_hold_dt == 0 ? g_dyn : 0, g_trial_late = 0;
+            g_trial_f = (by_frames || see) && g_hold_dt == 0 ? g_dyn : 0, g_trial_late = 0, g_trial_dt = cpu ? avg_dt : 0;
             if (see) g_see_wait = fmin(g_see_wait * 2, 960);
             g_dyn = up, g_dyn_good = 0, g_down_hist = 0, g_dyn_last_raise = now, g_dyn_raise_at = now + g_dyn_raise_wait;
             memset(g_down_gw, 0, sizeof g_down_gw);
