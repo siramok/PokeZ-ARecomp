@@ -40,6 +40,12 @@ static void rules(void) {
         {1440, 1440, 1108, 960, 848, 720, 627, 480}, {3440, 3440, 2647, 2294, 2024, 1720, 1496, 1147}, {1366, 1366, 1051, 911, 804, 683, 594, 456}};
     for (size_t s = 0; s < sizeof asked / sizeof *asked; s++)
         for (int m = 0; m < XESS_MODES; m++) CHECK(xess_least(m, asked[s][0]) == asked[s][m + 1], "mode %d of %u: %u", xess_modes[m].q, asked[s][0], xess_least(m, asked[s][0]));
+    // Intel's numbers of the modes, by how much smaller each draws (its guide's table)
+    static const int number[][3] = {{100, 10, 106}, {77, 13, 105}, {67, 15, 104}, {59, 17, 103}, {50, 20, 102}, {43, 23, 101}, {33, 30, 100}};
+    for (int i = 0; i < XESS_MODES; i++) {
+        const int m = xess_mode_of(number[i][0]);
+        CHECK(xess_modes[m].tenths == number[i][1] && xess_modes[m].q == number[i][2], "%d%%: %d tenths, number %d", number[i][0], xess_modes[m].tenths, xess_modes[m].q);
+    }
     // another size than the chosen mode's: one that takes it, the chosen one where it can
     CHECK(xess_mode(50, 1920, 1080, 1920, 1080) == xess_mode_of(50), "a whole frame while upscaling keeps the mode");
     CHECK(xess_mode(100, 1920, 1080, 1920, 1080) == 0, "Native Anti-Aliasing");
@@ -54,13 +60,30 @@ static void rules(void) {
 }
 
 #ifdef _WIN32
+// Windows as xess.c sees it: Microsoft's runtime in a version of our choice, Intel's file, Direct3D 12 (further down)
+#define COBJMACROS
+#include <windows.h>
+static HMODULE WINAPI t_load(LPCWSTR name, HANDLE file, DWORD flags);
+static FARPROC WINAPI t_proc(HMODULE m, LPCSTR name);
+static HRSRC WINAPI t_find(HMODULE m, LPCWSTR name, LPCWSTR type);
+static HGLOBAL WINAPI t_resource(HMODULE m, HRSRC r);
+static LPVOID WINAPI t_lock(HGLOBAL g);
+static DWORD WINAPI t_size(HMODULE m, HRSRC r);
+static BOOL WINAPI t_free(HMODULE m);
+#define LoadLibraryExW t_load
+#define GetProcAddress t_proc
+#define FindResourceW t_find
+#define LoadResource t_resource
+#define LockResource t_lock
+#define SizeofResource t_size
+#define FreeLibrary t_free
 #include "../runtime/nvn/vulkan/xess.c"
 
 // ---- what xess.c needs of the program
 VkG g_vk;
 Settings g_settings = {.taa = TAA_XESS, .xess_render = 59};
 static unsigned key = 1, file_error;
-static bool gpu_lacks, fail_test;
+static bool gpu_lacks, no_exts, fail_test, stencil = true, cut;
 static int idles, waits, locks;
 uint64_t plat_now_ns(void) { static uint64_t t; return t += 1000000; }
 unsigned dll_check(const char *rel) { (void)rel; return file_error; }
@@ -86,7 +109,7 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice p, Vk
 }
 static VkResult offers(uint32_t *n, VkExtensionProperties *p) {
     if (p) snprintf(p[0].extensionName, sizeof p[0].extensionName, "%s", VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
-    *n = 1;
+    *n = !no_exts;
     return VK_SUCCESS;
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(VkPhysicalDevice d, const char *l, uint32_t *n, VkExtensionProperties *p) { (void)d, (void)l; return offers(n, p); }
@@ -97,6 +120,10 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(VkCommandBuffer c, VkPipelineSta
     (void)c, (void)a, (void)b, (void)f, (void)nm, (void)m, (void)nb, (void)bb;
     CHECK(ni == 3, "%u images", ni);
     for (uint32_t i = 0; i < ni; i++) CHECK(im[i].oldLayout == layouts[i], "image %u leaves a layout it isn't in", i), layouts[i] = im[i].newLayout;
+    // (an image with a stencil changes its layout as a whole: both aspects named)
+    CHECK(im[0].subresourceRange.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT && im[1].subresourceRange.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT &&
+          im[2].subresourceRange.aspectMask == (VkImageAspectFlags)(stencil ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT),
+          "aspects %x %x %x", im[0].subresourceRange.aspectMask, im[1].subresourceRange.aspectMask, im[2].subresourceRange.aspectMask);
 }
 
 // ---- Intel's library as it behaves: what it says of a wrong order, and that a context broken by an error mustn't be used
@@ -105,17 +132,33 @@ static const char *const lib_ext[] = {VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_N
 static XResult l_version(XVer *v) { *v = (XVer){2, 0, 2, 0}; return 0; }
 static XResult l_inst(uint32_t *n, const char *const **e, uint32_t *api) { *n = 0, *e = NULL, *api = VK_API_VERSION_1_1; return 0; }
 static XResult l_exts(VkInstance i, VkPhysicalDevice p, uint32_t *n, const char *const **e) { (void)i, (void)p; *n = 1, *e = lib_ext; return 0; }
+static VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT want_m = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT, .mutableDescriptorType = 1};
+static VkPhysicalDeviceShaderFloat16Int8Features want_i8 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, .pNext = &want_m, .shaderInt8 = 1};
+static VkPhysicalDeviceFeatures2 want_f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &want_i8, .features.shaderStorageImageWriteWithoutFormat = 1};
+// (a newer library's features, of a kind xess.c doesn't know. Its head ends where the memory does: reading on crashes)
+enum { ODD = 1000999000 };
+static VkBaseOutStructure *odd;
+static void ask_odd(bool on) {
+    if (!odd) {
+        SYSTEM_INFO si;
+        DWORD was;
+        GetSystemInfo(&si);
+        char *m = VirtualAlloc(NULL, 2 * (size_t)si.dwPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (!m || !VirtualProtect(m + si.dwPageSize, si.dwPageSize, PAGE_NOACCESS, &was)) { printf("no memory\n"); exit(1); }
+        odd = (VkBaseOutStructure *)(m + si.dwPageSize) - 1;
+        *odd = (VkBaseOutStructure){(VkStructureType)ODD, (void *)&want_i8};
+    }
+    want_f2.pNext = on ? (void *)odd : &want_i8;
+}
 static XResult l_feats(VkInstance i, VkPhysicalDevice p, void **f) {
     (void)i, (void)p;
-    static VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT m = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT, .mutableDescriptorType = 1};
-    static VkPhysicalDeviceShaderFloat16Int8Features i8 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, .pNext = &m, .shaderInt8 = 1};
-    static VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &i8, .features.shaderStorageImageWriteWithoutFormat = 1};
-    *f = &f2;
+    *f = &want_f2;
     return 0;
 }
 static XResult l_create(VkInstance i, VkPhysicalDevice p, VkDevice d, XContext **c) { (void)i, (void)p, (void)d; lib.contexts++, lib.builds = lib.inits = lib.broken = 0; *c = (XContext *)&lib; return 0; }
 static XResult l_build(XContext *c, VkPipelineCache h, bool wait, uint32_t flags) {
     CHECK(c && !wait && !lib.inits && !lib.broken, "a build after an init, or one that blocks");
+    CHECK(flags == (1 << 1 | 1 << 6), "flags %x: not depth reversed and colour of 8 bits", flags);  // (Intel's INVERTED_DEPTH, LDR_INPUT_COLOR)
     lib.builds++, lib.flags = flags, lib.cache = h, lib.polls = 0;
     return 0;
 }
@@ -133,6 +176,11 @@ static XResult l_run(XContext *c, VkCommandBuffer cmd, const XExec *e) {
     CHECK(c && lib.inits && !lib.broken, "a frame before the init");
     CHECK(fabsf(e->jx) <= 0.5f && fabsf(e->jy) <= 0.5f, "jitter %f %f", e->jx, e->jy);
     CHECK(e->color_base.x + e->w <= e->color.w && e->color_base.y + e->h <= e->color.h && e->mv_base.x + e->w <= e->velocity.w && e->depth_base.y + e->h <= e->depth.h, "past the images");
+    const X2 b = e->color_base;
+    CHECK(e->mv_base.x == b.x && e->mv_base.y == b.y && e->depth_base.x == b.x && e->depth_base.y == b.y, "colour from %u %u, motion from %u %u, depth from %u %u", b.x, b.y,
+          e->mv_base.x, e->mv_base.y, e->depth_base.x, e->depth_base.y);
+    CHECK(e->exposure == 1, "exposure %f", e->exposure);
+    CHECK(e->depth.range.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT && e->color.range.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT, "views of aspects %x, %x", e->depth.range.aspectMask, e->color.range.aspectMask);
     for (int i = 0; i < 3; i++) CHECK(layouts[i] == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, "image %d in layout %d", i, layouts[i]);
     lib.frames++, lib.e = *e;
     return lib.frame_result;
@@ -142,53 +190,211 @@ static XResult l_log(XContext *c, int l, XLog f) { (void)c, (void)l, (void)f; re
 static XResult l_driver(XContext *c) { (void)c; return 0; }
 static XResult l_destroy(XContext *c) { CHECK(c && !lib.broken && idles && waits, "let go in use, or a broken one: the library crashes in it"); idles = waits = 0, lib.destroys++; return 0; }
 
+// ---- Windows' files: msvcp140.dll with its version, libxess.dll, d3d12.dll
+static unsigned runtime = 14u << 16 | 39;  // (0: not there)
+static DWORD load_error;
+static const char *lacks_function;
+static HRESULT d3d12_put, d3d12_get;
+static int loads, objects;
+static char f_runtime, f_xess, f_d3d12;  // (the handles)
+static struct { char head[40]; VS_FIXEDFILEINFO info; } version = {.info.dwSignature = 0xFEEF04BD};
+static HMODULE WINAPI t_load(LPCWSTR name, HANDLE file, DWORD flags) {
+    (void)file;
+    if (wcsstr(name, L"msvcp140.dll")) {
+        CHECK(flags == LOAD_LIBRARY_AS_DATAFILE, "the runtime's code would run");
+        return runtime ? (HMODULE)&f_runtime : NULL;
+    }
+    if (wcsstr(name, L"d3d12.dll")) return (HMODULE)&f_d3d12;
+    CHECK(wcsstr(name, L"libxess.dll") && runtime >= (14u << 16 | 40), "a file loaded that would crash");
+    loads++;
+    if (load_error) { SetLastError(load_error); return NULL; }
+    return (HMODULE)&f_xess;
+}
+static HRSRC WINAPI t_find(HMODULE m, LPCWSTR name, LPCWSTR type) { (void)name, (void)type; return m == (HMODULE)&f_runtime ? (HRSRC)&version : NULL; }
+static HGLOBAL WINAPI t_resource(HMODULE m, HRSRC r) { (void)m; return (HGLOBAL)r; }
+static LPVOID WINAPI t_lock(HGLOBAL g) { version.info.dwFileVersionMS = runtime; return g; }
+static DWORD WINAPI t_size(HMODULE m, HRSRC r) { (void)m, (void)r; return sizeof version; }
+static BOOL WINAPI t_free(HMODULE m) { (void)m; return TRUE; }
+static LPVOID STDMETHODCALLTYPE b_pointer(ID3D10Blob *b) { return b; }
+static SIZE_T STDMETHODCALLTYPE b_size(ID3D10Blob *b) { (void)b; return 1; }
+static ULONG STDMETHODCALLTYPE b_release(ID3D10Blob *b) { (void)b, objects--; return 0; }
+static ULONG STDMETHODCALLTYPE d_release(ID3D12RootSignatureDeserializer *d) { (void)d, objects--; return 0; }
+static HRESULT WINAPI t_serialize(const D3D12_ROOT_SIGNATURE_DESC *d, D3D_ROOT_SIGNATURE_VERSION v, ID3DBlob **b, ID3DBlob **e) {
+    static ID3D10BlobVtbl vt = {.GetBufferPointer = b_pointer, .GetBufferSize = b_size, .Release = b_release};
+    static ID3D10Blob blob = {&vt};
+    (void)d, (void)v, (void)e;
+    if (SUCCEEDED(d3d12_put)) *b = &blob, objects++;
+    return d3d12_put;
+}
+static HRESULT WINAPI t_deserializer(LPCVOID p, SIZE_T n, REFIID iid, void **o) {
+    static ID3D12RootSignatureDeserializerVtbl vt = {.Release = d_release};
+    static ID3D12RootSignatureDeserializer d = {&vt};
+    (void)p, (void)n, (void)iid;
+    if (SUCCEEDED(d3d12_get)) *o = &d, objects++;
+    return d3d12_get;
+}
+static FARPROC WINAPI t_proc(HMODULE m, LPCSTR name) {
+#define F(n, fn) if (m == (HMODULE)&f_xess && !strcmp(name, "xess" #n)) return lacks_function && !strcmp(name, lacks_function) ? NULL : (FARPROC)(void *)fn;
+    F(GetVersion, l_version) F(VKGetRequiredInstanceExtensions, l_inst) F(VKGetRequiredDeviceExtensions, l_exts) F(VKGetRequiredDeviceFeatures, l_feats)
+    F(VKCreateContext, l_create) F(VKBuildPipelines, l_build) F(GetPipelineBuildStatus, l_status) F(VKInit, l_init) F(VKExecute, l_run) F(GetProperties, l_props)
+    F(SetLoggingCallback, l_log) F(IsOptimalDriver, l_driver) F(DestroyContext, l_destroy)
+#undef F
+    if (m == (HMODULE)&f_d3d12 && !strcmp(name, "D3D12SerializeRootSignature")) return (FARPROC)(void *)t_serialize;
+    if (m == (HMODULE)&f_d3d12 && !strcmp(name, "D3D12CreateRootSignatureDeserializer")) return (FARPROC)(void *)t_deserializer;
+    CHECK(0, "asked for %s", name);
+    return NULL;
+}
+// F1 opened and a frame drawn: the reason XeSS doesn't run
+static int why_now(int *code) {
+    vk_xess_look_again();
+    vk_xess_frame(true);
+    CHECK(vk_xess_state() == XESS_FAILED && !lib.contexts, "started");
+    return vk_xess_why(code);
+}
+
 static bool frame(uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, float jx, float jy, int pct) {
     const uint32_t more = w < ow && h < oh;
-    const VkFsr2Frame f = {.w = w, .h = h, .ow = ow, .oh = oh, .cw = ow, .ch = oh, .mw = w + more, .mh = h + more, .jx = jx, .jy = jy, .depth_format = VK_FORMAT_D24_UNORM_S8_UINT};
+    const VkFsr2Frame f = {.w = w, .h = h, .ow = ow, .oh = oh, .cw = ow, .ch = oh, .mw = w + more, .mh = h + more, .jx = jx, .jy = jy, .reset = cut,
+                          .depth_format = stencil ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT};
     const bool ok = vk_xess_record(VK_NULL_HANDLE, &f, pct);
     for (int i = 0; i < 3; i++) CHECK(layouts[i] == VK_IMAGE_LAYOUT_GENERAL, "image %d isn't back in its layout", i);
     return ok;
 }
 static void until_ready(void) { for (int i = 0; i < 10 && vk_xess_state() != XESS_READY; i++) vk_xess_frame(true); }
 
-// A feature asked for through one of Vulkan's older, small structures is turned on in the core one the device is made with
+// A feature asked for through one of Vulkan's small structures is turned on in the core one the device is made with, and one
+// asked for through a core structure the device isn't made with, in the small one
 static void small_structures(void) {
-    VkPhysicalDeviceVulkan13Features all13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    VkPhysicalDeviceVulkan12Features all12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &all13};
-    VkPhysicalDeviceVulkan11Features all11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &all12};
+#define CORES(p) \
+    VkPhysicalDeviceVulkan14Features p##14 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES}; \
+    VkPhysicalDeviceVulkan13Features p##13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &p##14}; \
+    VkPhysicalDeviceVulkan12Features p##12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &p##13}; \
+    VkPhysicalDeviceVulkan11Features p##11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &p##12}
+    CORES(all);
     int rows = 0;
 #define SAME(small, v, a, b) CHECK(place(&all11, K_VkPhysicalDevice##small##Features, 0) == &all##v.a && \
                                    place(&all11, K_VkPhysicalDevice##small##Features, known[K_VkPhysicalDevice##small##Features].n - 1) == &all##v.b, "another place"), rows++
     SAME(16BitStorage, 11, storageBuffer16BitAccess, storageInputOutput16);
+    SAME(VariablePointers, 11, variablePointersStorageBuffer, variablePointers);
+    SAME(ShaderDrawParameters, 11, shaderDrawParameters, shaderDrawParameters);
     SAME(8BitStorage, 12, storageBuffer8BitAccess, storagePushConstant8);
     SAME(ShaderAtomicInt64, 12, shaderBufferInt64Atomics, shaderSharedInt64Atomics);
+    SAME(ShaderFloat16Int8, 12, shaderFloat16, shaderInt8);
     SAME(DescriptorIndexing, 12, shaderInputAttachmentArrayDynamicIndexing, runtimeDescriptorArray);
+    SAME(ScalarBlockLayout, 12, scalarBlockLayout, scalarBlockLayout);
+    SAME(UniformBufferStandardLayout, 12, uniformBufferStandardLayout, uniformBufferStandardLayout);
+    SAME(ShaderSubgroupExtendedTypes, 12, shaderSubgroupExtendedTypes, shaderSubgroupExtendedTypes);
+    SAME(HostQueryReset, 12, hostQueryReset, hostQueryReset);
+    SAME(TimelineSemaphore, 12, timelineSemaphore, timelineSemaphore);
     SAME(BufferDeviceAddress, 12, bufferDeviceAddress, bufferDeviceAddressMultiDevice);
     SAME(VulkanMemoryModel, 12, vulkanMemoryModel, vulkanMemoryModelAvailabilityVisibilityChains);
-    SAME(ShaderFloat16Int8, 12, shaderFloat16, shaderInt8);
+    SAME(ImageRobustness, 13, robustImageAccess, robustImageAccess);
+    SAME(InlineUniformBlock, 13, inlineUniformBlock, descriptorBindingInlineUniformBlockUpdateAfterBind);
+    SAME(PipelineCreationCacheControl, 13, pipelineCreationCacheControl, pipelineCreationCacheControl);
+    SAME(PrivateData, 13, privateData, privateData);
+    SAME(ShaderDemoteToHelperInvocation, 13, shaderDemoteToHelperInvocation, shaderDemoteToHelperInvocation);
+    SAME(ShaderTerminateInvocation, 13, shaderTerminateInvocation, shaderTerminateInvocation);
     SAME(SubgroupSizeControl, 13, subgroupSizeControl, computeFullSubgroups);
-    SAME(ScalarBlockLayout, 12, scalarBlockLayout, scalarBlockLayout);
-    SAME(ShaderSubgroupExtendedTypes, 12, shaderSubgroupExtendedTypes, shaderSubgroupExtendedTypes);
-    SAME(TimelineSemaphore, 12, timelineSemaphore, timelineSemaphore);
-    SAME(ShaderIntegerDotProduct, 13, shaderIntegerDotProduct, shaderIntegerDotProduct);
     SAME(Synchronization2, 13, synchronization2, synchronization2);
+    SAME(ZeroInitializeWorkgroupMemory, 13, shaderZeroInitializeWorkgroupMemory, shaderZeroInitializeWorkgroupMemory);
+    SAME(DynamicRendering, 13, dynamicRendering, dynamicRendering);
+    SAME(ShaderIntegerDotProduct, 13, shaderIntegerDotProduct, shaderIntegerDotProduct);
     SAME(Maintenance4, 13, maintenance4, maintenance4);
+    SAME(GlobalPriorityQuery, 14, globalPriorityQuery, globalPriorityQuery);
+    SAME(ShaderSubgroupRotate, 14, shaderSubgroupRotate, shaderSubgroupRotateClustered);
+    SAME(ShaderFloatControls2, 14, shaderFloatControls2, shaderFloatControls2);
+    SAME(ShaderExpectAssume, 14, shaderExpectAssume, shaderExpectAssume);
+    SAME(Maintenance5, 14, maintenance5, maintenance5);
+    SAME(Maintenance6, 14, maintenance6, maintenance6);
+    SAME(PipelineProtectedAccess, 14, pipelineProtectedAccess, pipelineProtectedAccess);
+    SAME(PipelineRobustness, 14, pipelineRobustness, pipelineRobustness);
+    SAME(HostImageCopy, 14, hostImageCopy, hostImageCopy);
 #undef SAME
-    CHECK(rows == (int)(sizeof in_core / sizeof *in_core), "%d of the rows looked at", rows);
-    for (size_t c = 0; c < sizeof in_core / sizeof *in_core; c++) {
-        VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-        VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
-        VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
+    CHECK(rows == N_IN_CORE, "%d of the rows looked at", rows);
+    for (int c = 0; c < N_IN_CORE; c++) {
+        CORES(f);
         VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
         const int k = in_core[c].k, core = in_core[c].core;
         for (int i = 0; i < known[k].n; i++) turn_on(VK_NULL_HANDLE, &f, k, i);
         int on = 0;
         for (int i = 0; i < known[core].n; i++) on += bools(core, in_chain(&f, known[core].t))[i] != 0;
         CHECK(on == known[k].n && f.pNext == &f11 && !in_chain(&f, known[k].t), "%s: %d of %d on", known[k].name, on, known[k].n);
-        f.pNext = NULL;  // (a device made without them: the small one)
-        turn_on(VK_NULL_HANDLE, &f, k, 0);
-        CHECK(in_chain(&f, known[k].t) && *place(&f, k, 0), "%s isn't there", known[k].name);
+        // a device made without the core one, asked for its last feature of these
+        f.pNext = NULL;
+        const int last = (int)((in_core[c].first - known[core].first) / sizeof(VkBool32)) + known[k].n - 1;
+        turn_on(VK_NULL_HANDLE, &f, core, last);
+        CHECK(!in_chain(&f, known[core].t) && in_chain(&f, known[k].t) && *place(&f, k, known[k].n - 1) && place(&f, core, last) == place(&f, k, known[k].n - 1), "%s isn't there", known[k].name);
     }
+    // one no small structure has: left out, nothing else turned on for it
+    VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    turn_on(VK_NULL_HANDLE, &f, K_VkPhysicalDeviceVulkan14Features, known[K_VkPhysicalDeviceVulkan14Features].n - 1);
+    CHECK(!f.pNext && !place(&f, K_VkPhysicalDeviceVulkan14Features, known[K_VkPhysicalDeviceVulkan14Features].n - 1), "pushDescriptor");
+}
+
+// ---- a newer library that asks for features of a kind not known here
+static bool driver_refuses;
+static int creates;
+static VkPhysicalDeviceVulkan12Features dev12;
+static bool had_odd;  // (in the device that was made)
+static VkResult create(const VkDeviceCreateInfo *ci) {  // vkCreateDevice
+    creates++, had_odd = false;
+    for (const VkBaseInStructure *a = ci->pNext; a; a = a->pNext) {
+        had_odd |= a->sType == (VkStructureType)ODD;
+        for (const VkBaseInStructure *b = a->pNext; b; b = b->pNext) CHECK(a->sType != b->sType, "structure %d twice", a->sType);
+    }
+    return had_odd && driver_refuses ? VK_ERROR_FEATURE_NOT_PRESENT : VK_SUCCESS;
+}
+// The program starts: the device made as device.c makes it, again without what was refused
+static void start_program(void) {
+    memset(&X, 0, sizeof X), memset(&lib, 0, sizeof lib), creates = 0, key++;
+    VkExtensionProperties have = {.extensionName = VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME};
+    dev12 = (VkPhysicalDeviceVulkan12Features){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &dev12};
+    const char *ext[8];
+    uint32_t n = 0;
+    vk_xess_prepare();
+    vk_xess_device_exts(VK_NULL_HANDLE, VK_NULL_HANDLE, &have, 1, ext, &n, 8);
+    vk_xess_features(VK_NULL_HANDLE, &f, NULL);
+    VkDeviceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .enabledExtensionCount = n, .ppEnabledExtensionNames = ext};
+    VkResult r = create(&ci);
+    if (r != VK_SUCCESS && vk_xess_refused()) r = create(&ci);
+    CHECK(r == VK_SUCCESS, "the game doesn't start");
+    vk_xess_device(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, &ci);
+    CHECK(!in_chain(&f, (VkStructureType)ODD) && in_chain(&f, dev12.sType), "the device's chain afterwards");
+    CHECK(!odd || (odd->sType == (VkStructureType)ODD && odd->pNext == (void *)&want_i8 && want_i8.pNext == &want_m && !want_m.pNext), "the library's chain isn't as it was");
+}
+static void newer_library(void) {
+    int code;
+    // the driver takes it: XeSS runs
+    ask_odd(true);
+    start_program();
+    CHECK(creates == 1 && had_odd && dev12.shaderInt8, "%d devices, with it %d", creates, had_odd);
+    until_ready();
+    CHECK(vk_xess_state() == XESS_READY && frame(960, 540, 1920, 1080, 0, 0, 50), "taken: %d", vk_xess_why(&code));
+    // the driver refuses it: the game starts without it, and the card isn't blamed
+    driver_refuses = true;
+    start_program();
+    CHECK(creates == 2 && !had_odd && dev12.shaderInt8, "%d devices, with it %d", creates, had_odd);
+    CHECK(why_now(&code) == XESS_WHY_UNKNOWN, "refused: %d", vk_xess_why(&code));
+    CHECK(!vk_xess_refused(), "asked for again for nothing");
+    driver_refuses = false;
+    // the file comes after the start, or XeSS is chosen after it: a restart does it
+    file_error = DLL_MISSING;
+    start_program();
+    CHECK(creates == 1 && !had_odd && !dev12.shaderInt8, "the device without the file");
+    file_error = 0;
+    CHECK(why_now(&code) == XESS_WHY_RESTART, "the file came later: %d", vk_xess_why(&code));
+    g_settings.taa = TAA_GAME;
+    start_program();
+    CHECK(creates == 1 && !had_odd, "not chosen, not asked");
+    g_settings.taa = TAA_XESS, key++;
+    CHECK(why_now(&code) == XESS_WHY_RESTART, "chosen later: %d", vk_xess_why(&code));
+    // the same start with the library as it is today: nothing of it
+    ask_odd(false);
+    start_program();
+    CHECK(creates == 1 && !had_odd && !vk_xess_refused(), "nothing unknown");
+    until_ready();
+    CHECK(vk_xess_state() == XESS_READY, "today's: %d", vk_xess_why(&code));
 }
 
 static void library(void) {
@@ -213,18 +419,27 @@ static void library(void) {
     vk_xess_frame(true);
     CHECK(vk_xess_state() == XESS_FAILED && vk_xess_why(&code) == XESS_WHY_FILE && code == DLL_MISSING, "a missing file: %d %d", vk_xess_why(&code), code);
 
-    // the file is put there while the game runs: seen when F1 opens, but the device wasn't made for it
-#define F(name, fn) X.name = fn;
-    F(GetVersion, l_version) F(VKGetRequiredInstanceExtensions, l_inst) F(VKGetRequiredDeviceExtensions, l_exts) F(VKGetRequiredDeviceFeatures, l_feats)
-    F(VKCreateContext, l_create) F(VKBuildPipelines, l_build) F(GetPipelineBuildStatus, l_status) F(VKInit, l_init) F(VKExecute, l_run) F(GetProperties, l_props)
-    F(SetLoggingCallback, l_log) F(IsOptimalDriver, l_driver) F(DestroyContext, l_destroy)
-#undef F
-    file_error = 0, X.lib = true;
+    // the file is put there while the game runs: looked at again when F1 opens, not in between
+    file_error = 0;
     vk_xess_frame(true);
-    CHECK(vk_xess_state() == XESS_FAILED && !lib.contexts, "tried again without a reason");
-    vk_xess_look_again();
-    vk_xess_frame(true);
-    CHECK(vk_xess_why(&code) == XESS_WHY_RESTART && !lib.contexts, "a restart is needed: %d", vk_xess_why(&code));
+    CHECK(vk_xess_state() == XESS_FAILED && !loads && vk_xess_why(&code) == XESS_WHY_FILE, "tried again without a reason");
+    CHECK(why_now(&code) == XESS_WHY_RUNTIME && !loads, "Microsoft's runtime 14.39: %d", vk_xess_why(&code));
+    runtime = 0;
+    CHECK(why_now(&code) == XESS_WHY_RUNTIME && !loads, "without Microsoft's runtime: %d", vk_xess_why(&code));
+    runtime = 14u << 16 | 40, load_error = ERROR_MOD_NOT_FOUND;
+    CHECK(why_now(&code) == XESS_WHY_RUNTIME && loads == 1 && code == ERROR_MOD_NOT_FOUND, "another file of the runtime missing: %d", vk_xess_why(&code));
+    load_error = ERROR_BAD_EXE_FORMAT;
+    CHECK(why_now(&code) == XESS_WHY_LOAD && code == ERROR_BAD_EXE_FORMAT, "a damaged file: %d", vk_xess_why(&code));
+    load_error = 0, lacks_function = "xessVKBuildPipelines";
+    CHECK(why_now(&code) == XESS_WHY_OLD, "an old file: %d", vk_xess_why(&code));
+    lacks_function = NULL;
+    // the right one: but the device wasn't made for it. What the GPU lacks, no restart brings
+    CHECK(why_now(&code) == XESS_WHY_RESTART, "a restart is needed: %d", vk_xess_why(&code));
+    gpu_lacks = true, key++;
+    CHECK(why_now(&code) == XESS_WHY_CARD, "a feature the GPU lacks, on a device not made for it: %d", vk_xess_why(&code));
+    gpu_lacks = false, no_exts = true, key++;
+    CHECK(why_now(&code) == XESS_WHY_CARD, "an extension the GPU lacks: %d", vk_xess_why(&code));
+    no_exts = false, key++;
 
     // DirectX 12: Mesa's device is left alone too, and the reason is told
     driver = VK_DRIVER_ID_MESA_DOZEN, g_vk.dozen = true, key++;
@@ -245,12 +460,22 @@ static void library(void) {
     CHECK(!in_chain(&f, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES), "the small structure beside Vulkan 1.2's");
     ci.enabledExtensionCount = n, ci.ppEnabledExtensionNames = ext;
     vk_xess_device(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, &ci);
+    // (the GPU has it, the library was asked before the device was made, and still it isn't on: not the card's fault)
+    X.on[K_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT].u_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT.mutableDescriptorType = 0, key++;
+    CHECK(why_now(&code) == XESS_WHY_UNKNOWN, "a feature this program didn't turn on: %d", vk_xess_why(&code));
     gpu_lacks = true, X.on[K_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT].u_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT.mutableDescriptorType = 0, key++;
     vk_xess_frame(true);
     CHECK(vk_xess_why(&code) == XESS_WHY_CARD && !lib.contexts, "a GPU without it: %d", vk_xess_why(&code));
     gpu_lacks = false, X.on[K_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT].u_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT.mutableDescriptorType = 1, key++;
+    // Direct3D 12's part doesn't work (D3D12Core.dll missing or damaged): no context, the library would crash
+    d3d12_put = (HRESULT)0x887e0003;
+    CHECK(why_now(&code) == XESS_WHY_D3D12 && code == (int)0x887e0003, "without D3D12Core.dll: %d", vk_xess_why(&code));
+    d3d12_put = 0, d3d12_get = E_FAIL;
+    CHECK(why_now(&code) == XESS_WHY_D3D12 && code == (int)E_FAIL, "a part of it: %d", vk_xess_why(&code));
+    d3d12_get = 0;
+    vk_xess_look_again();
     vk_xess_frame(true);
-    if (vk_xess_why(&code) == XESS_WHY_D3D12) { printf("(no Direct3D 12 here: %08x; the calls are not tested)\n", (unsigned)code); return; }
+    CHECK(!objects, "%d of Direct3D 12's objects not let go", objects);
     CHECK(vk_xess_state() == XESS_BUILDING && lib.contexts == 1 && lib.builds == 1, "building in the background");
     CHECK(!frame(1130, 636, 1920, 1080, 0, 0, 59) && !lib.inits, "a frame while it builds");
     vk_xess_destroy(VK_NULL_HANDLE);
@@ -261,7 +486,13 @@ static void library(void) {
     // frames: one init for each size and mode, the history started again after it and only then
     CHECK(frame(1130, 636, 1920, 1080, 0.7f, 0.2f, 59) && lib.inits == 1 && lib.in.quality == 103 && lib.e.reset, "the first frame");
     CHECK(lib.e.color_base.x == 1 && lib.e.color_base.y == 0 && fabsf(lib.e.jx + 0.3f) < 1e-6f && lib.e.jy == 0.2f, "a jitter past half a pixel");
+    CHECK(lib.e.mv_base.x == 1 && lib.e.mv_base.y == 0 && lib.e.depth_base.x == 1 && lib.e.depth_base.y == 0, "its motion and depth");
     CHECK(frame(1130, 636, 1920, 1080, 0.2f, 0.9f, 59) && lib.inits == 1 && !lib.e.reset, "the second");
+    cut = true;
+    CHECK(frame(1130, 636, 1920, 1080, 0.2f, 0.9f, 59) && lib.inits == 1 && lib.e.reset, "a cut to another place");
+    cut = false, stencil = false;
+    CHECK(frame(1130, 636, 1920, 1080, 0.2f, 0.9f, 59) && !lib.e.reset, "the frame after it, a depth without stencil");
+    stencil = true;
     CHECK(frame(1920, 1080, 1920, 1080, 0, 0, 59) && lib.inits == 1, "a whole frame in the same mode");
     CHECK(frame(1920, 1080, 1920, 1080, 0, 0, 100) && lib.inits == 2 && lib.in.quality == 106 && lib.e.reset, "Native Anti-Aliasing");
     CHECK(frame(1280, 720, 2560, 1440, 0.5f, 0.5f, 50) && lib.inits == 3 && lib.in.out.x == 2560 && lib.e.reset, "another size");
@@ -305,6 +536,7 @@ int main(void) {
 #ifdef _WIN32
     library();
     small_structures();
+    newer_library();
 #endif
     printf("%d checks, %d failed\n", checks, bad);
     return bad != 0;
