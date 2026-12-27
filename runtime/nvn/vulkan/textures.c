@@ -907,11 +907,27 @@ static bool hd_read_png(const char *path, HdData *o) {
     return true;
 }
 
+// Pokémon Z-A's move panel mixes a move's two colours by a mask (btl_app_waza_gauge_mask_01, BC5), drawn opaque. The packs
+// made up to v0.1.34 have it white all over: every move was blue, and pink once one was chosen (#498). Such a file isn't
+// used, so nobody has to make the pack again; tools/za/hd_pack.py makes the right one (all_white there: the same test).
+static bool hd_white_mask(uint64_t h, const HdData *d) {
+    if (h != 0x4d6b3546ad6582bdull || d->vf != VK_FORMAT_BC5_UNORM_BLOCK) return false;
+    static const uint8_t none[6];
+    for (uint64_t i = 0; i < d->total; i += 16)  // (the first channel's block: its first level, and every texel takes it)
+        if (d->buf[d->off + i] != 255 || memcmp(d->buf + d->off + i + 2, none, sizeof none)) return false;
+    return true;
+}
+
 // <folder>/<hash>.dds, else <folder>/<hash>.png (a .dds is preferred when both are there)
 static bool hd_read(uint64_t h, const char *folder, HdData *o) {
     char path[440];
     snprintf(path, sizeof path, "%s/%016llx.dds", folder, (unsigned long long)h);
-    if (hd_read_dds(path, o)) return true;
+    if (hd_read_dds(path, o)) {
+        if (!hd_white_mask(h, o)) return true;
+        free(o->buf);
+        LOG("[tex] %s: the move panel's mask as older packs have it, all white: the game's own is drawn (#498)\n", path);
+        return false;
+    }
     snprintf(path, sizeof path, "%s/%016llx.png", folder, (unsigned long long)h);
     return hd_read_png(path, o);
 }

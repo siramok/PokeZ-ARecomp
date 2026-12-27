@@ -270,6 +270,24 @@ try:
     a = np.tile(np.arange(32, dtype=np.uint8) * 8, (32, 1))
     assert np.abs(H.crisp(a, 2).astype(int) - H.resize(a, 64, 64, Image.BICUBIC)).max() <= 4
 
+    # ---- a shape's grey under alpha 0: filled from beside it, but for a mask (the two channels the same), whose black is
+    # drawn: without it every move in the move panel was blue (#498)
+    def shape(grey, alpha):
+        bc4 = lambda c: np.stack([np.r_[v, v, [0] * 6].astype(np.uint8) for v in c[::4, ::4].reshape(-1)])
+        t = next(H.trinity.bntx_textures(bntx('t', 0x1e01, 32, 32, [np.hstack([bc4(grey), bc4(alpha)]).tobytes()], H.GREY_RA)))
+        return H.Job(H.Pic(1, 't', t.fmt, t.w, t.h, t.mips, H.GREY_RA, '', 0, 0), 'shape', None, t, nat).finish(H.LOOKS['shape'])
+    half, light = np.zeros((32, 32), np.uint8), np.zeros((32, 32), np.uint8)
+    half[:, 16:], light[:, 16:] = 255, 200
+    out = shape(half, half)
+    assert (out[..., 0] == out[..., 1]).all() and (out[:, :28, 0] == 0).all() and (out[:, 36:, 0] == 255).all()
+    out = shape(light, half)
+    assert (out[..., 0] == 200).all() and (out[:, :28, 1] == 0).all()
+    with tempfile.TemporaryDirectory() as t:  # (the older packs' white one is known, and made again)
+        mk, pic, f = H.Maker(None, nat, None, t, t, threads=1), H.Pic(H.MOVE_MASK, 't', 0x1e01, 32, 32, 1, H.GREY_RA, '', 0, 0), os.path.join(t, '%016x.dds' % H.MOVE_MASK)
+        for first, done in ((255, False), (0, True)):
+            with open(f, 'wb') as o: o.write(H.dds_header(64, 64, 83, 1, H.dds_size(64, 64, 83, 1)) + (bytes([first, 0]) + bytes(14)) * 256)
+            assert H.dds_info(f) and H.all_white(f) != done and mk.is_done(pic, H.LOOKS['shape']) == done
+
     # ---- what is taken
     uses = {}
     H.materials(trmtr(('Opaque', False, [('BaseColorMap', 'wall', 1, 6), ('NormalMap', 'wall_nrm', 1, 1), ('BaseColorMap', 'odd', 1, 1)]),
