@@ -1283,6 +1283,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
 // Reboot, step 1: stop every guest thread (see rt_unwind_point) and join it. `idle` keeps the window responsive.
 void kernel_stop_threads(void (*idle)(void)) {
     g_rt_unwind = 1;
+    dispatch_drop();  // (after it: the next HLE call of every guest thread is looked up again, and unwinds)
     uint64_t t0 = plat_now_ns(), logged = t0;
     for (;;) {
         int live = 0;

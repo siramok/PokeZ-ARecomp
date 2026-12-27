@@ -79,7 +79,7 @@ static void mg_login_update(Cpu *c) {
 
 // The main module's import slot (GOT) for a function, from its PLT relocations; 0 if it doesn't import it. Its PLT stub
 // reads the slot at every call (only setjmp's are lifted specially: tools/gen.py), so a new value takes effect at
-// once - and an HLE address there is never cached by the dispatcher.
+// once: the dispatcher's cache goes by the address called, not by the slot.
 static uint64_t *mg_import_slot(const char *name) {
     if (!g_nmodules) return NULL;
     Module *m = &g_modules[0];

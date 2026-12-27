@@ -23,7 +23,7 @@ static int hle_count;
 // Overrides of recompiled guest functions (by address)
 #define MAX_OVERRIDE 1024
 static struct { uint64_t addr; HostFn fn; const char *name; } overrides[MAX_OVERRIDE];
-static _Atomic unsigned g_dcache_gen;  // (bumped by hle_override: every thread's dispatch cache is dropped - rt_dispatch)
+static _Atomic unsigned g_dcache_gen;  // (dispatch_drop: every thread's dispatch cache is emptied at its next dispatch)
 static int override_count;
 
 // Host implementations registered by name (runtime/hle/*.c fill this via HLE_FUNC)
@@ -51,6 +51,10 @@ HostFn hle_lookup_impl(const char *name) {
 
 static void hle_unimplemented(Cpu *c);
 
+// Every thread forgets the functions it has cached (rt_dispatch) before its next call through it. What the caller wrote
+// before this is seen by the lookups that follow.
+void dispatch_drop(void) { atomic_fetch_add(&g_dcache_gen, 1); }
+
 uint64_t hle_register(const char *name, HostFn fn) {
     for (int i = 0; i < hle_count; i++)
         if (!strcmp(hle_slots[i].name, name)) return HLE_BASE + 16ull * i;
@@ -68,10 +72,15 @@ const char *hle_name_at(uint64_t pc) {
 }
 
 // A host-implemented function's slot runs fn from now on (a code mod hooked it: runtime/hle/codehooks_rt.c): the
-// function it ran before, NULL if no slot has that name. (Its HLE path isn't cached: the next call sees it.)
+// function it ran before, NULL if no slot has that name. (The next call sees it: dispatch_drop.)
 HostFn hle_swap_impl(const char *name, HostFn fn) {
     for (int i = 0; i < hle_count; i++)
-        if (!strcmp(hle_slots[i].name, name)) { HostFn was = hle_slots[i].fn; hle_slots[i].fn = fn; return was; }
+        if (!strcmp(hle_slots[i].name, name)) {
+            HostFn was = hle_slots[i].fn;
+            hle_slots[i].fn = fn;
+            dispatch_drop();
+            return was;
+        }
     return NULL;
 }
 
@@ -81,7 +90,7 @@ void hle_override(uint64_t addr, HostFn fn, const char *name) {
     overrides[override_count].fn = fn;
     overrides[override_count].name = name;
     override_count++;
-    atomic_fetch_add(&g_dcache_gen, 1);  // (every thread drops what it cached: rt_dispatch)
+    dispatch_drop();
 }
 
 static __thread uint64_t unimpl_pc;
@@ -116,7 +125,7 @@ RT_ON_RESET(hle_override_reset) { override_count = 0; }  // (code mods' trampoli
 
 // A host-implemented function's own address in the game's / the SDK's code, called by a code mod through a pointer
 // (loader.c loader_ro_modules: what they look up through rtld), runs its slot - the host's code, or the mod hook that
-// took the slot - as an import's call does, not the lifted code. Never cached (as the slots): a hook may swap it.
+// took the slot - as an import's call does, not the lifted code. Never cached: who calls decides (dispatch_slow).
 #define MAX_ALIAS 512
 static struct { uint64_t addr; int slot; } aliases[MAX_ALIAS];
 static int alias_count;
@@ -125,7 +134,7 @@ void hle_alias(uint64_t addr, uint64_t stub) {
     if (alias_count == MAX_ALIAS || stub < HLE_BASE || stub >= HLE_BASE + HLE_SIZE) return;
     aliases[alias_count].addr = addr;
     aliases[alias_count++].slot = (int)((stub - HLE_BASE) / 16);
-    atomic_fetch_add(&g_dcache_gen, 1);
+    dispatch_drop();
 }
 
 void *hle_alloc(uint64_t size) {
@@ -175,8 +184,12 @@ GuestFn dispatch_lookup(uint64_t addr) {
 #define DCACHE_SLOT(pc) ((unsigned)((pc) >> 2 ^ (pc) >> 14) & (DCACHE - 1))
 // An override installed after a function's first call (the clock's channel getter, framepace.c: found from the game's
 // own frame loop, long after its first use) was never seen by a thread that had it cached. hle_override bumps the
-// generation, and a thread whose cache is older empties it at its next dispatch (one load of a line nothing writes
-// while playing).
+// generation (dispatch_drop), and a thread whose cache is older empties it at its next dispatch (one load of a line
+// nothing writes while playing).
+// The HLE stubs are cached too: each of their calls went through dispatch_slow, two thirds of what came there in Z-A's
+// city (4,400 a frame beside 2,300 cache misses) and nine tenths in a trainer battle (15,000 beside 1,400). Two things
+// relied on that and call dispatch_drop now: a slot given another function (hle_swap_impl), and a reboot, whose guest
+// threads stop at their next HLE call (kernel_stop_threads, rt_unwind_point).
 // (one struct: rt_dispatch finds the thread's storage once)
 static __thread struct {
     unsigned gen;  // (g_dcache_gen: with the overrides, above)
@@ -412,6 +425,13 @@ static void mg_trace(Cpu *c, uint64_t pc) {
     if (++g_mg_lines % 64 == 0) fflush(g_mg_f);
 }
 
+static GuestFn dcache_put(uint64_t pc, GuestFn f) {
+    unsigned h = DCACHE_SLOT(pc);
+    dcache.e[h].addr = pc;
+    dcache.e[h].fn = f;
+    return f;
+}
+
 __attribute__((noinline)) static GuestFn dispatch_slow(Cpu *c) {
     uint64_t pc = c->pc;
     if (g_mg_trace) mg_trace(c, pc);
@@ -419,10 +439,13 @@ __attribute__((noinline)) static GuestFn dispatch_slow(Cpu *c) {
     if (boot_delegate_build() && pc == BOOT_DELEGATE_USE) return boot_delegate_use;
     if (ready_wait_build() && pc == g_rw->fn) return ready_wait_step;
     if (pc >= HLE_BASE && pc < HLE_BASE + HLE_SIZE) {
-        rt_unwind_point();  // (HLE calls aren't cached below, so every one passes here: a reboot's safe point)
+        // A reboot's safe point: it sets g_rt_unwind, then drops the caches, so every guest thread's next HLE call comes
+        // here. (One that read g_rt_unwind just before still has the old generation: what it caches now is dropped.)
+        rt_unwind_point();
         int i = (int)((pc - HLE_BASE) / 16);
         if (i < hle_count) {
-            if (hle_slots[i].fn) return hle_slots[i].fn;
+            GuestFn f = hle_slots[i].fn;
+            if (f) return dcache_put(pc, f);
             unimpl_pc = pc;
             return hle_unimplemented;
         }
@@ -473,13 +496,10 @@ __attribute__((noinline)) static GuestFn dispatch_slow(Cpu *c) {
     }
     if (g_mg_trace && g_nmodules && pc >= g_modules[0].base && pc < g_modules[0].base + g_modules[0].size)
         return f;  // (tracing: main's calls stay uncached, so every caller -> callee pair passes mg_trace)
-    unsigned h = DCACHE_SLOT(pc);
-    dcache.e[h].addr = pc;
-    dcache.e[h].fn = f;
-    return f;
+    return dcache_put(pc, f);
 }
 
-// A cache miss / an HLE call: looked up, then tail-called. Kept out of rt_dispatch so the cached path needs no stack
+// A cache miss: looked up, then tail-called. Kept out of rt_dispatch so the cached path needs no stack
 // frame: with the lookup inlined, every guest indirect call saved and restored registers on the way through (it was
 // 17% of the game thread's samples in Mabe on an M-series Mac, with the macOS TLS call).
 __attribute__((noinline)) static void dispatch_miss(Cpu *c) {
@@ -491,7 +511,7 @@ __attribute__((noinline)) static void dispatch_miss(Cpu *c) {
 // the memset inside, every call saved and restored three registers)
 __attribute__((noinline, cold)) static void dispatch_stale(Cpu *c) {
     memset(dcache.e, 0, sizeof dcache.e);
-    dcache.gen = atomic_load_explicit(&g_dcache_gen, memory_order_relaxed);
+    dcache.gen = atomic_load_explicit(&g_dcache_gen, memory_order_acquire);  // (what was written before dispatch_drop is seen)
     __attribute__((musttail)) return rt_dispatch(c);
 }
 
