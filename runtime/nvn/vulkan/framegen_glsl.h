@@ -66,7 +66,60 @@ static const char fg_depth_glsl[] =
     "    if (all(lessThan(g, imageSize(dst)))) imageStore(dst, g, vec4(texelFetch(src, g, 0).r));\n"
     "}\n";
 
-// The picture with what lies at x moved by bend(x) (exec.c fg_turn). A cubic of 4 x 4 pixels with a = -0.75, which keeps the
+// How far DLSS's picture is moved, FG_WAY_W x FG_WAY_H places of it (framegen.c bend_make). A made frame's point lies beside the
+// middle of its vector by half of what both pictures were moved by, and should by bend. While the last picture was moved by
+// about as much, that is simply bend, and the vectors stay as they are: DLSS fills what comes out from behind something near
+// by the vectors that are the camera's, and with others it put a wrong piece of the background there. If it was moved by
+// something else, this picture makes up for the difference, all but as much as moves the made frame by no more than pc.k.y
+// pixels, or by pc.k.z of bend, so that the difference gets smaller with each frame; and the vectors tell it (z), or DLSS lays
+// two pictures over each other that don't fit
+#define FG_WAY_W 80
+#define FG_WAY_H 45
+static const char fg_way_glsl[] =
+    "#version 450\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform sampler2D bend;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D last;\n"  // what this wrote for the last picture
+    "layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D dst;\n"
+    "layout(push_constant) uniform P { vec4 k; } pc;\n"  // w: 1 there is a bend, + 2 there is a last, + 4 this picture stays
+    "int f = int(pc.k.w);\n"
+    "vec2 want(vec2 p) { return (f & 1) != 0 ? textureLod(bend, p, 0.0).xy : vec2(0.0); }\n"
+    "vec2 had(vec2 p) { return (f & 2) != 0 ? textureLod(last, p, 0.0).xy : vec2(0.0); }\n"
+    "void main() {\n"
+    "  ivec2 i = ivec2(gl_GlobalInvocationID.xy), n = imageSize(dst);\n"
+    "  if (any(greaterThanEqual(i, n))) return;\n"
+    "  int other = 0;\n"  // (of 16 x 9 places)
+    "  for (int b = 0; b < 9; b++)\n"
+    "    for (int a = 0; a < 16; a++) {\n"
+    "      vec2 q = (vec2(a, b) + 0.5) / vec2(16.0, 9.0);\n"
+    "      if (distance(want(q), had(q)) > pc.k.x) other++;\n"
+    "    }\n"
+    "  vec2 p = (vec2(i) + 0.5) / vec2(n), x = want(p), e = had(p) - x;\n"
+    "  if (other > 36) x -= e * max(1.0 - 2.0 * max(pc.k.y, pc.k.z * length(x)) / max(length(e), 1e-6), 0.0);\n"
+    "  float l = length(x);\n"
+    "  if ((f & 4) != 0 || l < 0.02) x = vec2(0.0);\n"
+    "  x *= min(1.0, 4.0 / max(l, 1e-6));\n"
+    "  imageStore(dst, i, vec4(x, other > 36 ? 1.0 : 0.0, 0.0));\n"
+    "}\n";
+// The vectors between two pictures that were moved by way and last, if they are to tell it
+static const char fg_join_glsl[] =
+    "#version 450\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform sampler2D mv;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D way;\n"
+    "layout(set = 0, binding = 2) uniform sampler2D last;\n"
+    "layout(set = 0, binding = 5, rg16f) uniform writeonly image2D dst;\n"
+    "layout(push_constant) uniform P { vec4 k; } pc;\n"  // the picture's pixels per pixel of the vectors, there is a last
+    "void main() {\n"
+    "  ivec2 i = ivec2(gl_GlobalInvocationID.xy), n = imageSize(dst);\n"
+    "  if (any(greaterThanEqual(i, n))) return;\n"
+    "  vec2 p = (vec2(i) + 0.5) / vec2(n);\n"
+    "  vec3 w = textureLod(way, p, 0.0).xyz;\n"
+    "  vec2 g = pc.k.y > 0.0 ? textureLod(last, p, 0.0).xy : vec2(0.0);\n"
+    "  imageStore(dst, i, vec4(texelFetch(mv, i, 0).xy + w.z * (g - w.xy) / pc.k.x, 0.0, 0.0));\n"
+    "}\n";
+
+// The picture with what lies at x moved by bend(x) (fg_way.comp). A cubic of 4 x 4 pixels with a = -0.75, which keeps the
 // sharpness DLSS's made frames have without it: with Catmull-Rom's -0.5 they came out softer, a = -1 sharpened them. The two
 // pixels in the middle of each row and column in one filtered read: 9 reads
 static const char fg_bend_glsl[] =

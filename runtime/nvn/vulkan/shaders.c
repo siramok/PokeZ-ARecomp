@@ -543,7 +543,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "    }\n"
                "  way *= least;\n"
                "  float l = length(way);\n"
-               "  way = !(l < 1e4) ? vec2(0.0) : way * (min(1.0, 8.0 / max(l, 1e-6)) * u.turn.x);\n"  // (not a number: none)
+               "  way = !(l < 1e4) ? vec2(0.0) : way * (min(1.0, 4.0 / max(l, 1e-6)) * u.turn.x);\n"  // (not a number: none)
                "}\n";
     }
     // DLAA for the clothing screen's character (exec.c pv_resolve), before DLSS: its motion vectors as fsr2_mv's, through

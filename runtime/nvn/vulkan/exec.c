@@ -3218,8 +3218,8 @@ static int objmv_plants(void);
 static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h, TexBackend *own, const float *to_prev);
 static VkPipeline fg_plants_pipe(VkDescriptorSetLayout *dsl, VkPipelineLayout *layout);
 static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageView sv, const float *u, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh);
-typedef struct { float half[16], lens[3], much, way[25][2]; } FgTurn;
-static TexBackend *fg_turns(const float *u, const float *vp, FgTurn *t, uint32_t ow, uint32_t oh);
+typedef struct { float half[16], lens[3], much; bool on; } FgTurn;
+static TexBackend *fg_turns(const float *u, const float *vp, uint64_t f, FgTurn *t, uint32_t ow, uint32_t oh);
 static void fg_turn(TexBackend *out, TexBackend *mvb, VkImageView zv, VkImageView sv, const float *u, const FgTurn *t, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh);
 static void objmv_check(TexBackend *sb, TexBackend *mvb, uint32_t w, uint32_t h, bool cam);
 static void planar_light(Prog *pr, Pipe *pp, const VkDescriptorImageInfo *fii, VkDescriptorSet vset, const uint32_t *dyn,
@@ -11808,8 +11808,8 @@ static bool fsr2_copy(Prog *pr) {
     if (own) fg_plants_pipe(NULL, NULL);  // (built with the engine's first ones, not at the first plant)
     TexBackend *to = full;  // DLSS Frame Generation's: with the plants', which the upscaler and the built-in engine go on without
     const bool plants = full && objmv_replay(full, zv, w, h, own, u);  // (DLAA: the characters' own motion over the camera's)
-    FgTurn turn;
-    TexBackend *bend = fg && full && !reset ? fg_turns(u, mv_vp[0], &turn, ow, oh) : NULL;
+    FgTurn turn = {0};
+    TexBackend *bend = fg && full && !reset ? fg_turns(u, mv_vp[0], f, &turn, ow, oh) : NULL;
     if (plants && full == mvb && !only) {
         to = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
@@ -11819,12 +11819,11 @@ static bool fsr2_copy(Prog *pr) {
     vk_full_barrier(cb);
     objmv_check(sb, mvb, w, h, false);
     if (fg && full) {
-        VkFgMotion m = {.frame = f, .depth = zv, .mv = full, .mv_dlss = to ? to : full, .bend = bend, .w = w, .h = h, .ow = ow, .oh = oh,
+        VkFgMotion m = {.frame = f, .depth = zv, .mv = full, .mv_dlss = to ? to : full, .bend = bend, .turns = turn.on, .w = w, .h = h, .ow = ow, .oh = oh,
                         .vp = mv_vp[0], .jx = fsr2_jx, .jy = fsr2_jy, .reset = reset};
         // (a cut's motion is left at none, as FSR's)
         memcpy(m.to_prev, u, sizeof m.to_prev);
         reproject(reset ? mv_vp[0] : mv_vp[1], mv_vp[0], m.to_cur);
-        if (bend) memcpy(m.way, turn.way, sizeof m.way);
         vk_fg_motion(&m);
         if (plants && to) fg_plants(to, own, zv, sv, u, w, h, ow, oh);  // (after it: it has read mv by now, which can be the same image)
         if (bend) fg_turn(bend, to ? to : full, zv, sv, u, &turn, w, h, ow, oh);
@@ -14313,19 +14312,22 @@ static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageV
 // DLSS puts a made frame's points in the middle of their vectors. While the camera turns they don't pass there: they move on
 // curves, slower in the middle of the picture than at its sides, and the made frame showed them beside their way. No vector
 // mends that: one that leads through the right place no longer joins the two pictures, which made the frame softer and tore
-// seams. So DLSS gets each picture moved by as much as the curve lies beside the vector's middle (framegen.c fg_bend.comp),
-// its vectors stay. What is shown between the made frames is the picture as it was.
+// seams. So DLSS gets each picture moved by as much as the curve lies beside the vector's middle (framegen.c bend_make). What
+// is shown between the made frames is the picture as it was.
 // The way is a smooth thing: FG_TURN_W values across the picture are enough. For 2x only: 3x and 4x have made frames that
 // are not in the middle, and couldn't be tested.
-// Share of the picture off by over 24 of 255 against the real frame in between, at 60 real frames a second (30): a fast turn
-// 0.66 -> 0.38 % (3.68 -> 0.62), a square with trees 1.63 -> 1.24 % (5.68 -> 2.37), a turn with tilt 0.80 -> 0.47 % (4.68 ->
-// 1.31), the same while running 1.36 -> 0.77 % (7.93 -> 3.93). With other vectors instead (up to one pixel, no picture moved)
-// the first two came to 0.47 and 1.40 %, and softer.
+// Share of the picture off by over 24 of 255 against the real frame in between, in the turns of 27 stretches, at 60 real
+// frames a second: 1.45 -> 1.25 %, its characters 3.98 -> 3.91 %. At 30: 4.05 -> 3.00 and 9.91 -> 9.65 %. Of the 2254 made
+// frames whose real one lay in the middle of the turn, to 2 pixels at 3 m, one picture came out worse by over 0.5 points and
+// 764 better, the characters in 6 and 195. Where the game's own step was uneven, 13 pictures of 265 did, and 106 better.
 // Nothing is moved while the camera's own curve, at 25 far places, lies less than 0.25 pixels beside the middle (walking
 // straight on, turning slowly), all of it from 0.5 on, a part of it in between (t->much). Below that it gained next to
 // nothing, and a turn that changed its speed all the time came out worse in places.
 // LARECOMP_FG_TURN=0: off
 #define FG_TURN_W 80
+#define FG_TURN_TILT 12.0  // metres a radian (fg_halfway)
+#define FG_TURN_WALL 0.5   // of the distance, a radian turned (fg_turns)
+#define FG_TURN_WAIT 3     // frames
 static struct { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout dsl; } fgt;
 static double dot3(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static void unit3(double *a) { const double l = sqrt(dot3(a, a)); for (int i = 0; i < 3; i++) a[i] /= l; }
@@ -14338,8 +14340,8 @@ static void cross3(const double *a, const double *b, double *r) {
 // place and its distance are halved each for itself. The place is where the two views' axes pass each other. (The matrix that
 // applied twice is to_prev is another way as soon as the distance changes: in a turn with tilt it put the player up to 0.8
 // pixels beside their place.) lens: a point's distance is lens[1] / (depth - lens[0]); lens[2]: see fg_turn.frag.
-// false: no such camera, or it looks straight up or down
-static bool fg_halfway(const float *u, const float *vp, double half[4][4], float lens[3]) {
+// place: how far away that is, the tilt, and how far the view turned. false: no such camera, or it looks straight up or down
+static bool fg_halfway(const float *u, const float *vp, double half[4][4], float lens[3], double place[3]) {
 #define VP(r, c) ((double)vp[(c) * 4 + (r)])
     double l[3], up[3], a = 0, m[4][4], k[4][4] = {{0}}, back[4][4] = {{0}}, t[4][4];
     for (int i = 0; i < 3; i++) {
@@ -14367,7 +14369,7 @@ static bool fg_halfway(const float *u, const float *vp, double half[4][4], float
     for (int i = 0; i < 3; i++) if (!(fabs(dot3(ax[i], ax[(i + 1) % 3])) < 1e-3)) return false;
     // each camera's angles: where it looks along the ground (flat), how far up (tilt), and its roll
     const double fwd[3] = {0, 0, 1}, right[3] = {1, 0, 0}, *f[2] = {fwd, ax[2]}, *x[2] = {right, ax[0]};
-    double flat[3] = {0}, tilt = 0, roll = 0, side = 0;
+    double flat[3] = {0}, tip[2], roll = 0, side = 0;
     for (int i = 0; i < 2; i++) {
         const double sn = dot3(f[i], up);
         if (!(fabs(sn) < 0.985)) return false;
@@ -14376,10 +14378,11 @@ static bool fg_halfway(const float *u, const float *vp, double half[4][4], float
         unit3(g), cross3(up, f[i], n), unit3(n), cross3(f[i], n, v);
         if (!i) side = dot3(n, x[0]) < 0 ? -1 : 1;
         for (int c = 0; c < 3; c++) flat[c] += g[c];
-        tilt += asin(sn) / 2, roll += atan2(side * dot3(x[i], v), side * dot3(x[i], n)) / 2;
+        tip[i] = asin(sn), roll += atan2(side * dot3(x[i], v), side * dot3(x[i], n)) / 2;
     }
     if (!(dot3(flat, flat) > 1)) return false;  // (more than a third of a circle)
     unit3(flat);
+    const double tilt = (tip[0] + tip[1]) / 2;
     double h[3][3], n[3], v[3], y1[3] = {ax[1][0], ax[1][1] + 1, ax[1][2]};
     for (int c = 0; c < 3; c++) h[2][c] = cos(tilt) * flat[c] + sin(tilt) * up[c];
     cross3(up, h[2], n), unit3(n), cross3(h[2], n, v);
@@ -14387,7 +14390,12 @@ static bool fg_halfway(const float *u, const float *vp, double half[4][4], float
     if (dot3(h[1], y1) < 0) for (int c = 0; c < 3; c++) h[1][c] = -h[1][c];
     // where the two axes pass each other: d1 along this frame's, d0 along the last one's (neither turned: no such place)
     const double c = dot3(fwd, ax[2]), det = 1 - c * c, p1 = dot3(at, fwd), p0 = dot3(at, ax[2]);
-    const double d1 = det < 1e-9 ? 0 : (p1 - c * p0) / det, d0 = det < 1e-9 ? 0 : (c * p1 - p0) / det;
+    double d1 = det < 1e-9 ? 0 : (p1 - c * p0) / det, d0 = det < 1e-9 ? 0 : (c * p1 - p0) / det;
+    // The distance changes with the tilt, by 11.5 to 13.4 m a radian. The rest of d1 - d0 is the player's run, which moves the
+    // place ahead between the two views. Half of it belongs here: the run bends with the camera, as the stick is held
+    const double d = (d1 + d0) / 2, most = FG_TURN_TILT / 2 * fabs(tip[0] - tip[1]), more = (d1 - d0) / 2, tilts = fmax(fmin(more, most), -most);
+    d1 = d + (more + tilts) / 2, d0 = d - (more + tilts) / 2;
+    place[0] = d, place[1] = tilt, place[2] = sqrt(fmax(det, 0));
     double mid[3];
     for (int i = 0; i < 3; i++) mid[i] = (d1 * fwd[i] + at[i] + d0 * ax[2][i]) / 2 - (d1 + d0) / 2 * h[2][i];
     for (int r = 0; r < 4; r++)
@@ -14404,7 +14412,7 @@ static bool fg_halfway(const float *u, const float *vp, double half[4][4], float
     lens[0] = (float)a, lens[1] = (float)(b / l[2]), lens[2] = (float)((d1 - d0) * (d1 - d0) / 2);
     return true;
 }
-static TexBackend *fg_turns(const float *u, const float *vp, FgTurn *t, uint32_t ow, uint32_t oh) {  // NULL: the camera hardly turns, or it isn't wanted
+static TexBackend *fg_turns(const float *u, const float *vp, uint64_t f, FgTurn *t, uint32_t ow, uint32_t oh) {  // NULL: the camera hardly turns, or it isn't wanted
     static int on = -1;
     if (on < 0) on = !ENV("LARECOMP_FG_TURN") || atoi(ENV("LARECOMP_FG_TURN")) != 0;
     if (!on || vk_fg_n() != 2 || !vk_fg_dlss(2) || vk_fg_engine_now() == FG_ENGINE_BUILTIN) return NULL;
@@ -14412,8 +14420,9 @@ static TexBackend *fg_turns(const float *u, const float *vp, FgTurn *t, uint32_t
         fgt.pipe = pv_pipeline("fg_turn.frag", 3, true, &(VkFormat){VK_FORMAT_R16G16_SFLOAT}, 1, &fgt.dsl, &fgt.layout);
     bool still = true;
     for (int i = 0; i < 16; i++) still = still && u[i] == (i % 5 == 0);
-    double y[4][4];
-    if (still || !fg_halfway(u, vp, y, t->lens)) return NULL;
+    static struct { double far, tilt; float most; bool bent; uint64_t f, n; } last;
+    double y[4][4], now[3];
+    if (still || !fg_halfway(u, vp, y, t->lens, now)) return NULL;
     for (int i = 0; i < 16; i++) t->half[i] = (float)y[i % 4][i / 4];
     float most = 0;
     for (int i = 0; i < 25; i++) {
@@ -14422,12 +14431,20 @@ static TexBackend *fg_turns(const float *u, const float *vp, FgTurn *t, uint32_t
         for (int r = 0; r < 4; r++)
             for (int c = 0; c < 4; c++) a[r] += u[c * 4 + r] * p[c], b[r] += y[r][c] * p[c];
         if (!(a[3] > 0 && b[3] > 0)) return NULL;
-        for (int k = 0; k < 2; k++) t->way[i][k] = (float)((b[k] / b[3] - p[k] - (a[k] / a[3] - p[k]) / 2) * (k ? -0.5 * oh : 0.5 * ow));
-        most = fmaxf(most, hypotf(t->way[i][0], t->way[i][1]));
+        double way[2];
+        for (int k = 0; k < 2; k++) way[k] = (b[k] / b[3] - p[k] - (a[k] / a[3] - p[k]) / 2) * (k ? 0.5 * oh : 0.5 * ow);
+        most = fmaxf(most, (float)hypot(way[0], way[1]));
     }
+    // Not in a turn's first frames: when the map or a menu closes in a turn, the picture fades in there, which no vector tells.
+    // And not while a wall pushes the camera or lets it go, that is while the distance changes by more than the tilt does it:
+    // that goes by jerks, and a made frame's characters came out worse, or the ground beside them torn
+    last.n = last.f + 1 == f ? last.n + 1 : 0;
+    const bool wall = fabs(now[0] - last.far) > FG_TURN_WALL * now[2] * fabs(now[0]) + FG_TURN_TILT * fabs(now[1] - last.tilt);
     t->much = fminf((most - 0.25f) / 0.25f, 1);
-    if (!(t->much > 0)) return NULL;
-    for (int i = 0; i < 50; i++) t->way[i / 2][i % 2] *= t->much;
+    t->on = last.n && last.bent && most > last.most / 2;
+    last.bent = last.n >= FG_TURN_WAIT && !wall && t->much > 0 && most < 16;  // (16: no turn but another place; the fastest at 30 frames a second has 9)
+    last.f = f, last.far = now[0], last.tilt = now[1], last.most = most;
+    if (!last.bent) return NULL;
     return fsr2_image(9, VK_FORMAT_R16G16_SFLOAT, FG_TURN_W, (FG_TURN_W * oh + ow / 2) / ow, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
 }
 static void fg_turn(TexBackend *out, TexBackend *mvb, VkImageView zv, VkImageView sv, const float *u, const FgTurn *t, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh) {
