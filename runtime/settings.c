@@ -362,6 +362,7 @@ void settings_video_apply_recommended(void) {
     const VideoRec *r = &g_video_rec;
     if (!r->known) return;
     const bool had_up = settings_video_now(true).up != VUP_OFF;
+    g_settings.up_dynamic = false;
     g_settings.res_mode = r->res_mode, g_settings.res_auto = false;
     // (as F1 > Upscaling and its quality set them: menu_video.h rows_upscaling)
     if (r->share < 100) g_settings.out_mode = r->size;
@@ -391,6 +392,7 @@ VideoChoice settings_video_now(bool any_rate) {
         c.up = g_settings.taa == TAA_FSR4 ? VUP_FSR4 : g_settings.taa == TAA_FSR3 ? VUP_FSR3 : VUP_FSR2;
         c.share = g_settings.taa_render;
     }
+    if (g_settings.up_dynamic && c.up != VUP_OFF && (c.up != VUP_DLSS || g_settings.upscaler == UPSCALE_DLSS)) c.share = 0;
     if (c.share < 100) c.size = g_settings.out_mode;
     c.fps = g_settings.fps_target && any_rate ? g_settings.fps_target : g_settings.fps60 ? 60 : 30;
     return c;
@@ -537,6 +539,8 @@ void settings_load(void) {
         else if (!strcmp(key, "temporal_aa_render")) { int v = atoi(val); g_settings.taa_render = v >= 50 && v <= 100 ? v : 100; }
         else if (!strcmp(key, "dlss_render")) { int v = atoi(val); g_settings.dlss_render = v >= 33 && v <= 99 ? v : 67; }
         else if (!strcmp(key, "xess_render")) { int v = atoi(val); g_settings.xess_render = v >= 33 && v <= 100 ? v : 59; }
+        else if (!strcmp(key, "upscaling_dynamic")) g_settings.up_dynamic = atoi(val) != 0;
+        else if (!strcmp(key, "dynamic_lowest")) { int v = atoi(val); g_settings.dyn_lowest = v >= 33 && v <= 100 ? v : 0; }  // ("auto": 0)
         else if (!strcmp(key, "dlss_model"))
             g_settings.dlss_model = !strcmp(val, "auto") ? 0 : val[0] && !val[1] && strchr("fklm", val[0]) ? val[0] - 'a' + 1 : 11;
         else if (!strcmp(key, "inv_keys")) g_settings.inv_keys = atoi(val) != 0;
@@ -710,6 +714,9 @@ void settings_save(void) {
     fprintf(f, "temporal_aa_render = %d\n", g_settings.taa_render);
     fprintf(f, "dlss_render = %d\n", g_settings.dlss_render);
     fprintf(f, "xess_render = %d\n", g_settings.xess_render);
+    fprintf(f, "upscaling_dynamic = %d\n", g_settings.up_dynamic);
+    if (g_settings.dyn_lowest) fprintf(f, "dynamic_lowest = %d\n", g_settings.dyn_lowest);
+    else fprintf(f, "dynamic_lowest = auto\n");
     if (g_settings.dlss_model) fprintf(f, "dlss_model = %c\n", 'a' + g_settings.dlss_model - 1);
     else fprintf(f, "dlss_model = auto\n");
     fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));

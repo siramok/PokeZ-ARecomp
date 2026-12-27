@@ -86,6 +86,7 @@ double g_out_frame_vsyncs;  // (Pokémon Z-A's fps_target: a frame's 1/60 s, e.g
 #define DYN_N 30            // frames per decision (~half a second)
 #define DYN_FLOOR_LINES 540.0     // the floor: at least this many render lines...
 #define DYN_FLOOR_SHARE (1.0 / 3)  // ... and at least this share of the Match display's
+#define DYN_UP_FLOOR_SHARE 0.5     // ... with upscaling: the upscalers' Performance, the smallest F1 offers for all of them
 #define DYN_STEP 0.1        // the factor's grid (the floor below its first step)
 #define DYN_BUDGET 14.5     // ms of GPU work per frame at 60 fps (G + W)
 #define DYN_RAISE_FIT 0.9   // a hold's raise: predicted G + W under this share of the budget
@@ -105,6 +106,8 @@ double g_out_frame_vsyncs;  // (Pokémon Z-A's fps_target: a frame's 1/60 s, e.g
 #define DYN_HOLD_MAX 3      // vsyncs a hold waits at most (60 Hz: 20 fps)
 static double g_dyn = 1.0;
 static double g_dyn_floor = DYN_FLOOR_SHARE;  // (set from the window: dyn_set_floor)
+static bool g_up;                             // an upscaler rebuilds the picture (output_scale)
+static bool g_dyn_up;                         // ... and the factor is the share an upscaler rebuilds the picture from
 static unsigned g_down_hist;  // the last decisions over budget (bit 0: the latest)
 static double g_down_gw[4];   // and their G + W
 static int g_down_fast_votes;  // decisions in a row missing 60 outright
@@ -146,9 +149,18 @@ static double dyn_fit(double G, double W, double budget) {
     double f = floor(fit / DYN_STEP + 1e-6) * DYN_STEP;
     return f < g_dyn_floor + DYN_STEP / 2 - 1e-6 ? g_dyn_floor : f;
 }
-// the floor for a Match display of `lines` render lines (1 when that is 540 or less)
+extern double vk_taa_least_share(void) __attribute__((weak));  // (vulkan/exec.c: what the running upscaler takes)
+double output_scale_lowest(double lines, bool up, int pct) {
+    double f = pct > 0 ? pct == 33 ? 1.0 / 3 : pct / 100.0 : fmax(DYN_FLOOR_SHARE, DYN_FLOOR_LINES / fmax(lines, 1));
+    if (up) {
+        if (pct <= 0) f = fmax(f, DYN_UP_FLOOR_SHARE);
+        if (vk_taa_least_share) f = fmax(f, vk_taa_least_share());
+    }
+    return fmin(1.0, f);
+}
+// the floor for a Match display of `lines` render lines (Auto: 1 when that is 540 or less)
 static void dyn_set_floor(double lines) {
-    double f = fmin(1.0, fmax(DYN_FLOOR_SHARE, DYN_FLOOR_LINES / fmax(lines, 1)));
+    double f = output_scale_lowest(lines, g_dyn_up, g_settings.dyn_lowest);
     if (fabs(f - g_dyn_floor) < 1e-9) return;
     g_dyn_floor = f;
     if (g_dyn < f) g_dyn = f;
@@ -489,6 +501,26 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
 }
 
 double output_scale_dynamic_factor(void) { return g_dyn; }
+static double last_w, last_h;
+// (never quite the whole: at 1 the scene fills its images, and what upscaling does with a part of them - the HUD over it at
+// the full size, the column and row more that XeSS reads - would be switched off and on around it)
+double output_scale_up_share(void) {
+    static double test[3] = {-1};  // LARECOMP_SHARE_TEST=<low>,<high>,<frames>: another share between the two every so many frames
+    static double pinned = -1;     // LARECOMP_DYN_TEST=<f>: always that one
+    if (pinned < 0) {
+        const char *e = getenv("LARECOMP_SHARE_TEST");
+        if (!e || sscanf(e, "%lf,%lf,%lf", &test[0], &test[1], &test[2]) != 3 || !(test[2] >= 1)) test[0] = 0;
+        pinned = getenv("LARECOMP_DYN_TEST") ? atof(getenv("LARECOMP_DYN_TEST")) : 0;
+    }
+    double f = g_dyn, least = output_scale_lowest(last_h, true, g_settings.dyn_lowest);
+    if (pinned > 0) f = pinned;
+    if (test[0] > 0) {
+        extern uint64_t vk_frame_counter(void) __attribute__((weak));
+        const uint64_t n = vk_frame_counter ? vk_frame_counter() / (uint64_t)test[2] : 0;
+        f = test[0] + (test[1] - test[0]) * (double)(n * 2654435761u % 1000 / 999.0);
+    }
+    return fmin(fmax(f, least), 1 - 2 / fmax(last_h, 100));
+}
 // The game's own image is 1280x720 (handheld), not 1920x1080: as its last picture was, which follows the mode it was told
 // a frame or two later when that changes in play (services/am.c am_mode_frame)
 bool output_scale_handheld(void) {
@@ -501,7 +533,11 @@ void output_scale_log(unsigned long long frame, double dw, double dh, const OutS
     static double psx, psy, pdw, pdh;
     static int nlog;
     extern void pace_hitch(const char *why);  // pace.c: new targets at the new size, a stall
-    if (psx && (o->sx != psx || o->sy != psy || dw != pdw || dh != pdh)) pace_hitch("a render scale change");
+    // (Dynamic's steps, the same images with a smaller or larger part of them drawn, are none)
+    static double pax, pay;
+    const bool part = o->ax == pax && o->ay == pay && dw == pdw && dh == pdh && (g_dyn_up || (g_settings.res_mode == RES_DYNAMIC && !g_up));
+    pax = o->ax, pay = o->ay;
+    if (psx && !part && (o->sx != psx || o->sy != psy || dw != pdw || dh != pdh)) pace_hitch("a render scale change");
     if ((o->sx != psx || o->sy != psy || dw != pdw || dh != pdh) && nlog++ < 200)
         LOG("[scale] frame %llu drawable %.0fx%.0f -> render scale %.3fx%.3f (reshape %d)\n", frame, dw, dh, o->sx, o->sy,
             o->shape != 1.0);
@@ -514,7 +550,7 @@ extern bool devtools_view(double dw, double dh, double *x, double *y, double *w,
 // then - the display's own by default -, not the internal resolution: that one is for a picture drawn whole, and at 1x
 // DLSS on a 4K display only rebuilt 1080p from 540p.)
 extern bool vk_taa_upscaling(void) __attribute__((weak));
-static double last_w, last_h;
+extern bool vk_taa_dynamic(void) __attribute__((weak));  // (... and its share follows the load)
 void output_scale_size(double *w, double *h) { *w = last_w; *h = last_h; }
 
 void output_scale(double dw, double dh, bool reshape_allowed, double now, double game_ms, double win_ms, OutScale *o) {
@@ -541,6 +577,7 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     double h, dyn = 1.0;
     bool hh = output_scale_handheld();  // (Pokémon Z-A told it runs handheld: its image is 720 lines)
     const bool up = vk_taa_upscaling && vk_taa_upscaling();
+    g_up = up;
     int mode = up ? g_settings.out_mode : g_settings.res_mode;
     // The user changed a setting that changes the GPU's load (the menu, the start screen; Dynamic's own steps are g_dyn,
     // not a setting): the frame pacer's 30 fps hold and backoff were learned under the old load (pace.c).
@@ -569,6 +606,8 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
         else if (mode == RES_Q50) h *= 0.5;
     }
     h = fmax(h, 0.1);  // (.25x of a small window)
+    g_dyn_up = up && vk_taa_dynamic && vk_taa_dynamic();
+    if (g_dyn_up) dyn_update(now, game_ms, win_ms, h * (hh ? 720 : 1080));  // (output_scale_up_share)
     // The game sizes its render targets for the screen of the mode it was told (handheld: 1280x720, else 1920x1080), and
     // sx/sy are relative to that size. A fixed N x means N times the game's own image; only "match the display" and dynamic
     // resolution come from the window in units of the docked 1080 lines and need 1080/720 for a handheld game.
