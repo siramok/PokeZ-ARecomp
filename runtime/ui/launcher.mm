@@ -2435,7 +2435,6 @@ static float g_fb = 1;  // pixel size per unit of a font's nominal size (Baloo 2
 static float g_s = 1;   // window pixels per layout unit
 static ImVec2 g_o;      // the window's top left
 static float W_ = 1280, H_ = 720;  // the window in layout units
-extern "C" int settings_on_steam_deck(void);  // runtime/settings.c
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
 void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
 void menu_tabs_focus(bool first_tab);
@@ -2710,7 +2709,7 @@ static bool aspect_prompt(float s) {
 static bool game_any_rate(void) { return game_version(g_root) == "2.0.2"; }  // (older ones have 30 and 60 FPS)
 // The 3D picture's height that a fixed Resolution stands for (output_scale.c); 0: it goes by the display's
 static int size_lines(int size, bool whole) {
-    const bool hand = g_settings.opmode == 2 || (!g_settings.opmode && settings_on_steam_deck());
+    const bool hand = g_settings.opmode == 2;
     const int base = hand || (size == 1 && whole && g_gpu_integrated) ? 720 : 1080;
     return size == RES_X15 ? base * 3 / 2 : size >= 1 && size <= 4 ? base * size : 0;
 }
@@ -2725,12 +2724,14 @@ static std::string size_text(int size, bool whole) {
 }
 // "NVIDIA DLSS, Performance"; brief: "DLSS Performance"
 static std::string up_text(int up, int share, bool brief) {
-    static const char *const names[] = {"", "FSR 2", "FSR 3.1", "FSR 4.1.2", "DLSS"};
+    static const char *const names[] = {"", "FSR 2", "FSR 3.1", "FSR 4.1.2", "DLSS", "XeSS"};
     if (up == VUP_OFF) return TR("Off", "Desligado");
-    const char *q = share >= 100 ? TR("Native AA", "AA nativo") : share >= 63 ? TR("Quality", "Qualidade")
+    if (up == VUP_XESS && share < 100) share = share >= 72 ? 101 : share >= 63 ? 102 : share + 8;  // (Intel's names are one step off: menu_video.h)
+    const char *q = share == 101 ? TR("Ultra Quality Plus", "Ultra qualidade Plus") : share == 102 ? TR("Ultra Quality", "Ultra qualidade")
+                  : share >= 100 ? TR("Native AA", "AA nativo") : share >= 63 ? TR("Quality", "Qualidade")
                   : share >= 54 ? TR("Balanced", "Equilibrado") : share >= 42 ? TR("Performance", "Desempenho")
                                                                 : TR("Ultra Performance", "Ultra desempenho");
-    return std::string(brief ? "" : up == VUP_DLSS ? "NVIDIA " : "AMD ") + names[up] + (brief ? " " : ", ") + q;
+    return std::string(brief ? "" : up == VUP_DLSS ? "NVIDIA " : up == VUP_XESS ? "Intel " : "AMD ") + names[up] + (brief ? " " : ", ") + q;
 }
 static std::string fps_text(int fps) {
     return fps >= 1000 ? TR("Uncapped", "Sem limite") : std::to_string(fps) + " FPS";
