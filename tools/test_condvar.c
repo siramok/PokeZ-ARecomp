@@ -29,6 +29,7 @@ bool plat_reset_guest(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; abort(); }
 void *hle_alloc(uint64_t size) { (void)size; abort(); }
 void crash_handler_install(void) { abort(); }
 void guest_call(Cpu *c, uint64_t addr) { abort(); }
+void dispatch_drop(void) { abort(); }  // (kernel_stop_threads: a reboot)
 int ipc_handle_request(Cpu *c, uint32_t handle) { abort(); }
 uint32_t ipc_connect_named_port(const char *name) { abort(); }
 const char *hle_name_at(uint64_t pc) { (void)pc; return NULL; }
