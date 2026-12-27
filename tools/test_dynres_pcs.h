@@ -7,6 +7,10 @@
         // the load doesn't show that it can't fit; each try is two changes
         {.name = "60 Hz vsync, 18 ms, clock follows", .a = 3, .b = 15, .hz = 60, .fifo = 1, .limit = 60, .secs = 180, .lowest = 0.75, .highest = 0.95, .fps_min = 57, .steps = 2},
         {.name = "60 Hz vsync, 18 ms, times hold", .a = 3, .b = 15, .hz = 60, .fifo = 1, .limit = 60, .holds = 1, .secs = 180, .lowest = 0.75, .highest = 0.95, .fps_min = 58, .steps = 1},
+        // on time with next to nothing to spare: the GPU looks 85 to 97% busy, and stays at the full size for all of 10 minutes
+        {.name = "limit 45, on time at 18.5 ms of 22.2, clock follows", .a = 2, .b = 16.4, .w = 0.1, .lines = 800, .limit = 45, .wobble = 0.03, .secs = 600, .lowest = 1, .fps_min = 44.5, .steps = 0},
+        {.name = "limit 45, on time at 20.5 ms of 22.2, clock follows", .a = 2, .b = 18.4, .w = 0.1, .lines = 800, .limit = 45, .wobble = 0.03, .secs = 600, .lowest = 1, .fps_min = 44.5, .steps = 0},
+        {.name = "limit 60, on time at 15.5 ms of 16.7, clock follows", .a = 2, .b = 13.5, .hz = 144, .limit = 60, .wobble = 0.03, .secs = 600, .lowest = 1, .fps_min = 59, .steps = 0},
         // the CPU needs 25 ms, the GPU 8: nothing to gain from a smaller picture
         {.name = "CPU 25 ms at a limit of 45, light GPU, clock follows", .a = 2, .b = 6, .hz = 60, .limit = 45, .cpu = 25, .secs = 300, .lowest = 0.95, .fps_min = 39, .steps = 2},
         {.name = "CPU 25 ms at a limit of 45, light GPU, times hold", .a = 2, .b = 6, .hz = 60, .limit = 45, .cpu = 25, .holds = 1, .secs = 120, .lowest = 0.99, .fps_min = 39, .steps = 0},
