@@ -5,6 +5,7 @@
 
 #include "../kernel.h"
 #include "nvn.h"
+#include "shader_prep.h"
 #include "rqueue.h"
 #include "../settings.h"
 
@@ -43,9 +44,9 @@ NVN(nvnDeviceInitialize) {
         once = true;
         rq_hang_watch_start();  // (before anything of the renderer can hang: rqueue.c)
         backend_init();
-        extern void shader_prep_boot(const char *romfs);
-        shader_prep_boot(g_romfs_dir);  // (LARECOMP_SHADER_PREP=1, tests: what the start screen's setup does)
     }
+    extern void shader_prep_boot(const char *romfs);
+    shader_prep_boot(g_romfs_dir);  // (once, and again after a reboot that cut it short. LARECOMP_SHADER_PREP=1, tests: what the start screen's setup does)
     LOG("[nvn] device initialized\n");
     extern void distances_boot(void);
     distances_boot();  // (Pokémon Z-A: more memory for models, before the game makes its pools)
@@ -948,6 +949,7 @@ static void set_shaders(Cpu *c, int stride) {
         p->stages[stage].const_size = *(const uint32_t *)(control + 0x6FC);
         p->stage_mask |= 1u << stage;
     }
+    shader_prep_program(p);
     RET(1);
 }
 

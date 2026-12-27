@@ -753,6 +753,8 @@ static void pipeline_cache_tag(char *out, size_t n) {
     shader_cache_tag(out, n, gpu);
 }
 
+void renderer_prepare_tag(char *out, size_t n) { pipeline_cache_tag(out, n); }  // (shader_prep.c: the driver's cache's, too)
+
 static void *pipeline_cache_saver(void *a) {  // every 3 minutes, when it grew
     (void)a;
     for (;;) {
@@ -3047,6 +3049,8 @@ int ui_run(void) {
                 input_rumble_stop();
                 input_led_stop();
                 LOG("window closed\n");
+                extern void shader_prep_boot_stop(void);
+                shader_prep_boot_stop();
                 backend_quit();  // (before exit(): see there)
                 extern void bugrec_finish(void);
                 bugrec_finish();  // (a bug recording: packed - runtime/bugrec.c)
