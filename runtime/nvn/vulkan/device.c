@@ -2914,8 +2914,6 @@ static void recommend_video(void) {
     if (!g_start_screen) settings_fullscreen_play();  // (--play)
 }
 
-void vk_display_sizes(void) { display_sizes(); }  // (the start screen: the window loop doesn't run yet)
-
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
