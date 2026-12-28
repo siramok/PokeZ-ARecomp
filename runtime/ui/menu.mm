@@ -34,7 +34,7 @@ extern "C" bool detail_live(void);  // runtime/hle/detail.c: Full-detail models 
 extern "C" bool distances_live(void);  // runtime/hle/distances.c: the three distances act at once
 extern "C" bool effects_supported(void);  // runtime/hle/effects.c
 extern "C" bool launcher_game_la(void);   // runtime/ui/launcher.mm: the start screen's chosen game is Link's Awakening
-extern "C" void launcher_popin_kick(void);  // F1 > People & Pokémon distance, Loading distance
+extern "C" void launcher_popin_kick(void);  // F1 > People & Pokémon distance, City detail distance
 extern "C" int launcher_popin_state(void);
 extern "C" int g_popin_appear, g_popin_load;
 extern "C" int vk_soft_known(void);  // vulkan/exec.c: -1 this game's shader isn't one we know
@@ -1403,7 +1403,7 @@ static void rows_distance(bool in_game, bool la) {
                                       "CPU: médio em 30, alto em 40. GPU: baixo.")))
                         g_settings.people_limit = most[mi];
                 }
-                if (opt_choice(TR("Loading distance", "Distância de carregamento"), &li, ds, 4, 0,
+                if (opt_choice(TR("City detail distance", "Distância de detalhe da cidade"), &li, ds, 4, 0,
                                TR("How far away the detailed parts of the city and the wild zones load, as a multiple "
                                   "of the original distances (about 70 to 250 m). Higher means sharper buildings far away "
                                   "and less of the city popping in as you walk, for some more memory. The game shows "
