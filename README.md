@@ -260,6 +260,9 @@ is your display's own refresh rate with Ultra, up to 120 FPS with High, 60 with 
 with 12 CPU threads or more); 1.0.0 and 2.0.0 get 60 with High and Ultra, 30 otherwise. **Frame limit** is
 only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).
 
+A **Steam Deck** starts with its own preset (Settings > Graphics > Graphics preset): the screen's own resolution and a
+60 FPS limit (30 before game version 2.0.2). You can choose it on any PC, for example on another handheld.
+
 | Keyboard (default) | Switch |
 |---|---|
 | W A S D | Left stick |

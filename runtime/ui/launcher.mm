@@ -4005,6 +4005,8 @@ extern "C" void launcher_run(const char *root) {
                     }
                     party_icons_kick();
                     shader_code_kick();
+                    static bool dists;  // (a Steam Deck's first start chose its distances as the window was made, and
+                    if (!dists) dists = true, launcher_drawdist_kick(), launcher_popin_kick();  // the game files may have come after that)
                     float party_y = ty + 68 + 34;
                     {   // under PLAY: the profile in use (profiles_prompt, #371); on Windows the installed version,
                         // and any released one installed like an update (versions_prompt)

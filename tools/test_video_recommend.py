@@ -21,6 +21,8 @@ GTX1660 = (NV, 'NVIDIA GeForce GTX 1660 SUPER', 0, 6 * GB, 12, 16)
 RTX3060 = (NV, 'NVIDIA GeForce RTX 3060 Ti', 0, 8 * GB, 12, 16)
 RTX4070 = (NV, 'NVIDIA GeForce RTX 4070', 0, 12 * GB, 16, 32)
 GTX750 = (NV, 'NVIDIA GeForce GTX 750 Ti', 0, 2 * GB, 8, 16)
+DECK = (AMD, 'AMD Custom GPU 0932 (RADV VANGOGH)', 1, 8 * GB, 8, 16)
+LCD, OLED = 1, 2  # DECK_*
 UHD770 = (INTEL, 'Intel(R) UHD Graphics 770', 1, 16 * GB, 16, 32)
 
 # What displays report (each: those no larger than itself). And Wayland often nothing but the display's own
@@ -34,7 +36,7 @@ def modes(display):
 
 
 # (vendor, name, integrated, video memory MB, threads, RAM GB), display, driver ->
-# (profile, Output resolution ('' : Native), upscaling, quality %, FPS). Render scale is always 100%
+# (profile, Output resolution ('' : Native), upscaling, quality %, FPS)[, a Steam Deck's model]. Render scale is always 100%
 PCS = [
     # 60 FPS: the slowest cards that held it in the players' logs (README.md), with 6 cores / 12 threads
     (GTX1660, FHD, NO_FILE, ('High', '', FSR3, 100, 60)),
@@ -100,7 +102,7 @@ PCS = [
     ((INTEL, 'Intel(R) Arc(TM) A770 Graphics', 0, 16 * GB, 16, 32), QHD, MESA, ('High', '1920x1080', OFF, 100, 120)),
     ((NV, 'NVIDIA GeForce RTX 4070 (NVK AD104)', 0, 12 * GB, 16, 32), QHD, MESA, ('Ultra', '', OFF, 100, 144)),
     # Light: about 1600x900, 1280x720 on a GPU in the processor. A small display keeps its own
-    ((AMD, 'AMD Custom GPU 0932 (RADV VANGOGH)', 1, 8 * GB, 8, 16), (1280, 800, 90), MESA, ('Light', '', OFF, 100, 30)),
+    (DECK, (1280, 800, 90), MESA, ('Light', '', OFF, 100, 30)),  # (another PC with the Deck's GPU)
     (UHD770, (1366, 768, 60), MESA, ('Light', '', OFF, 100, 30)),
     (UHD770, FHD, MESA, ('Light', '1280x720', OFF, 100, 30)),
     (UHD770, (1920, 1200, 60), MESA, ('Light', '1280x800', OFF, 100, 30)),
@@ -111,6 +113,18 @@ PCS = [
     (GTX750, UHD, NO_FILE, ('Light', '1600x900', OFF, 100, 30)),
     ((NV, 'NVIDIA GeForce RTX 3060', 0, 12 * GB, 4, 16), FHD, NO_FILE, ('Light', '1600x900', OFF, 100, 30)),
     (RTX4070[:4] + (16, 8), FHD, RUNS, ('Light', '1600x900', OFF, 100, 30)),
+    # a Steam Deck, by its model: its own settings, also with the RAM the graphics card leaves it
+    (DECK, (1280, 800, 90), MESA, ('Steam Deck', '', OFF, 100, 60), OLED),
+    (DECK, (1280, 800, 60), MESA, ('Steam Deck', '', OFF, 100, 60), LCD),
+    (DECK[:5] + (11,), (1280, 800, 90), MESA, ('Steam Deck', '', OFF, 100, 60), OLED),
+    # ... on a monitor or a TV a smaller Output resolution, not two to eight times the pixels of its own screen
+    (DECK, (1920, 1080, 60), MESA, ('Steam Deck', '1280x720', OFF, 100, 60), OLED),
+    (DECK, (1920, 1200, 60), MESA, ('Steam Deck', '1280x800', OFF, 100, 60), OLED),
+    (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1280x720', OFF, 100, 60), OLED),
+    (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1280x720', OFF, 100, 60), LCD),
+    (DECK, (1440, 900, 60), MESA, ('Steam Deck', '1280x800', OFF, 100, 60), OLED),
+    (DECK, (1366, 768, 60), MESA, ('Steam Deck', '', OFF, 100, 60), OLED),  # (hardly more than its own)
+    (DECK, (0, 0, 0), MESA, ('Steam Deck', '1280x720', OFF, 100, 60), OLED),  # (not known: taken as 1920x1080)
     # Ultra's limit is the display's own rate, whatever it is
     *[(RTX4070, (2560, 1440, hz), RUNS, ('Ultra', '', DLSS, 100 if hz < 72 else 67, fps))
       for hz, fps in ((59, 60), (60, 60), (75, 75), (143, 144), (144, 144), (164, 165), (165, 165), (170, 170), (239, 240), (240, 240), (360, 360))],
@@ -146,17 +160,19 @@ with tempfile.TemporaryDirectory() as directory:
                     'runtime/settings.c', 'runtime/cosmetic_colour.c', 'runtime/nvn/output_scale.c',
                     'tools/test_video_recommend.c', '-o', str(exe), '-lm'], cwd=ROOT, check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
-    lines = ''.join('|'.join(map(str, card + display + driver)) + ' ' + modes(display) + '\n' for card, display, driver, _ in PCS)
+    env['LARECOMP_STEAM_DECK'] = '0'  # (run on one: the PCs below aren't)
+    lines = ''.join('|'.join(map(str, card + display + driver + (tuple(deck) or (0,)))) + ' ' + modes(display) + '\n' for card, display, driver, _, *deck in PCS)
     out = subprocess.run([str(exe), 'pick'], input=lines, env=env, check=True, capture_output=True, text=True).stdout.splitlines()
     assert len(out) == len(PCS), out
-    for (card, display, driver, want), line in zip(PCS, out):
+    for (card, display, driver, want, *_), line in zip(PCS, out):
         profile, out_size, up, share, fps, aniso, missing, now, fps60, target, *drawn = line.split('|')
         case = (card[1], display, line)
         up, share = int(up), int(share)
         assert (profile, out_size.replace('0x0', ''), up, share, int(fps)) == want, (case, want)
         assert int(aniso) == (profile != 'Light'), case
         assert int(now) == int(fps), case
-        assert (fps60, int(target)) == written(profile, int(fps)), case
+        if profile != 'Steam Deck':
+            assert (fps60, int(target)) == written(profile, int(fps)), case
         # the line about NVIDIA's file: where FSR 3.1 is taken only because the file isn't there
         assert int(missing) == (up == FSR3 and driver == NO_FILE and 'RTX' in card[1]), case
     count = len(PCS)
@@ -165,17 +181,17 @@ with tempfile.TemporaryDirectory() as directory:
     # the 3D world drawn within the budget, at most 15% above it. Only where the display is so wide that 720 lines are too
     # many already is it those
     kinds = [(UHD770, MESA), (GTX750, NO_FILE), (GTX1650, NO_FILE), ((AMD, 'AMD Radeon RX 6600', 0, 8 * GB, 12, 16), MESA),
-             (GTX1660, NO_FILE), (RTX3060, RUNS), (RTX3060, REFUSED), (RTX4070, RUNS), (RTX4070, MESA)]
+             (GTX1660, NO_FILE), (RTX3060, RUNS), (RTX3060, REFUSED), (RTX4070, RUNS), (RTX4070, MESA), (DECK, MESA, OLED)]
     for display in [(1280, 800), (1366, 768), (1920, 1080), (1920, 1200), (2560, 1440), (2560, 1600), (3440, 1440), (3840, 2160),
                     (5120, 1440), (5120, 2880)]:
         for hz, reported in [(60, True), (165, True), (60, False)]:
-            text = ''.join('|'.join(map(str, card + display + (hz,) + driver)) + ' ' + (modes(display) if reported else '') + '\n'
-                           for card, driver in kinds)
+            text = ''.join('|'.join(map(str, card + display + (hz,) + driver + (tuple(deck) or (0,)))) + ' ' + (modes(display) if reported else '') + '\n'
+                           for card, driver, *deck in kinds)
             out = subprocess.run([str(exe), 'pick'], input=text, env=env, check=True, capture_output=True, text=True).stdout.splitlines()
-            for (card, driver), line in zip(kinds, out, strict=True):
+            for (card, driver, *_), line in zip(kinds, out, strict=True):
                 profile, size, up, share, *_, window_w, window_h, w, h = line.split('|')
                 w, h, share = int(w), int(h), int(share)
-                budget = 1280 * 720 if card == UHD770 else BUDGET[profile]
+                budget = 1280 * 720 if card in (UHD770, DECK) else BUDGET[profile]
                 assert w * h <= budget * 1.15 or (h == 720 and w / h > 2.3), (card, display, reported, line)
                 # (nor much less than the PC can do: a display's own size, or two thirds of the budget)
                 assert (size == '0x0' and share == 100) or w * h >= budget * .35, (card, display, reported, line)
@@ -191,7 +207,7 @@ with tempfile.TemporaryDirectory() as directory:
     for game in ('-1',):
         out = subprocess.run([str(exe), 'pick'], input=lines, env=dict(env, TEST_GAME=game), check=True,
                              capture_output=True, text=True).stdout.splitlines()
-        for (card, _, _, want), line in zip(PCS, out):
+        for (card, _, _, want, *_), line in zip(PCS, out):
             vendor, name, vram = card[0], card[1], card[3]
             model = next((int(w) for w in name.split() if w.isdigit()), 0)
             slow = (vendor == NV and ('GTX ' in name or 'RTX ' in name and (model < 3000 or model % 100 < 60 or vram < 8 * GB))
@@ -200,7 +216,8 @@ with tempfile.TemporaryDirectory() as directory:
             assert line.split('|')[0] == expect, (game, name, line, expect)
             now, fps60, target = line.split('|')[7:10]
             assert int(now) == old_rate(expect), (name, line)
-            assert (fps60, int(target)) == written(expect, int(line.split('|')[4])), (name, line)  # (2.0.2's rate, for later)
+            if expect != 'Steam Deck':
+                assert (fps60, int(target)) == written(expect, int(line.split('|')[4])), (name, line)  # (2.0.2's rate, for later)
         count += len(out)
     for build, is_202 in [('b1f12fd919eae86a', '1'), ('7222e13ecf6adb32', '0'), ('8a1c86c437394b69', '0'),
                           ('0123456789abcdef', '0'), ('0', '0')]:
@@ -210,7 +227,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     # the frame limit on game versions that know 30 and 60 only
     out = subprocess.run([str(exe), 'fps'], env=env, check=True, capture_output=True, text=True).stdout.splitlines()
-    assert out == ['30 30 30', '60 30 30', '120 60 60', '170 60 60'], out
+    assert out == ['30 30 30', '60 30 30', '120 60 60', '170 60 60', '60 30 30'], out
     count += len(out)
 
     # F1 > Frame limit: the display's own rate too, where no step is within 1 of it
@@ -283,7 +300,8 @@ with tempfile.TemporaryDirectory() as directory:
         assert [got[k] for k in picture] == [fresh[k] for k in picture], (any_rate, display, got, fresh)
     # each profile's frame limit, with the version known at the start (1: 2.0.2, 0: older), not yet (-1), or later
     # (fps60 is what older versions go by, fps_target what 2.0.2 does: both are there whichever is played first)
-    for profile, want in [('ultra', ('1', '165')), ('high', ('1', '120')), ('medium', ('0', '60')), ('light', ('0', '0'))]:
+    for profile, want in [('ultra', ('1', '165')), ('high', ('1', '120')), ('medium', ('0', '60')), ('light', ('0', '0')),
+                          ('steam deck', ('0', '60'))]:
         for first, any_rate in [(None, -1), (None, 0), (None, 1), (-1, 0), (-1, 1)]:
             pc = dict(LARECOMP_VIDEO_PROFILE=profile)
             if first is None:
@@ -407,6 +425,13 @@ with tempfile.TemporaryDirectory() as directory:
     assert start(ini.read_text(), display=tv, TEST_SCREEN='2', **radeon)[2]['render'].startswith('1440x1080 ')
     for d in (fhd, tv, fhd):
         assert pictures(start(ini.read_text(), display=d, **radeon)[2]) == in_shape[d], (d, values(ini), in_shape[d])
+    # (... also on the Steam Deck preset, which the row Graphics preset only goes past)
+    for screen, want in [('d2D', '1440x1080 '), ('d21D', '1920x1080 '), ('2dD', '1440x1080 '), ('2d1D', '1920x1080 ')]:
+        start(release, display=tv, **radeon)
+        assert start(ini.read_text(), display=tv, TEST_SCREEN=screen, **radeon)[2]['render'].startswith(want), (screen, values(ini))
+        for d in (fhd, tv):
+            got = pictures(start(ini.read_text(), display=d, **radeon)[2])
+            assert '2' not in screen or '1' in screen or got == in_shape[d], (screen, d, values(ini))
     # (... but a size of their own stays one)
     start(release, display=tv, **radeon)
     text = ini.read_text().replace('render = 1920x1080 100 50%', 'render = 1280x720 100 25%').replace('resolution = 50%', 'resolution = 25%')
@@ -438,8 +463,130 @@ with tempfile.TemporaryDirectory() as directory:
         same = start(release, display=fhd, TEST_ASPECT=steps, LARECOMP_VIDEO_PROFILE='light', **radeon)[1]
         assert world == want and same == use, (steps, world, same)
 
-    # a player who answered: nothing changes, not a byte
-    for answered in [old + 'video_recommended = done\n', 'resolution = 1x\nfps60 = 0\nvideo_recommended = done\n']:
+    # a Steam Deck's longer distances: not before 2.0.2; at a first start before the game is there as on 2.0.2, and
+    # taken back once it turns out older, unless the player changed something meanwhile
+    deck = dict(display=(1280, 800, 90), LARECOMP_STEAM_DECK='1')
+    far = ('150', '200')
+    for any_rate, distances in [(-1, far), (0, ('100', '100')), (1, far)]:
+        rec, same, got, _ = start(release, any_rate, **deck)
+        assert (got['draw_distance'], got['appear_distance']) == distances, (any_rate, got)
+    for any_rate, distances in [(0, ('100', '100')), (1, far)]:
+        start(release, -1, **deck)
+        *_, got, _ = start(ini.read_text(), any_rate, **deck)
+        assert (got['draw_distance'], got['appear_distance']) == distances, (any_rate, got)
+        *_, got, _ = start(release, any_rate, TEST_MINE='size', **deck)
+        assert (got['draw_distance'], got['appear_distance']) == far and got['resolution'] == '75%', (any_rate, got)
+
+    # A Steam Deck's preset on its own screen and on a TV: in use from the first start on, and Output resolution goes with the
+    # display of each start by itself ("auto": no size is saved for it, and nothing for put_back)
+    own, screens = (1280, 800, 90), {(1280, 800, 90): (1280, 800), fhd: (1280, 720), tv: (1280, 720), (1920, 1200, 60): (1280, 800)}
+    for here in screens:
+        for text in (release, '', 'fullscreen = 1\n'):
+            for any_rate in (1, -1, 0):
+                rec, same, got, _ = start(text, any_rate, **dict(deck, display=here))
+                assert rec == 2 and same == 2 and world == screens[here] and got['fullscreen'] == '1', (here, text, any_rate, same, got)
+                assert (got['resolution'], got['render'], got['fps60'], got['fps_target']) == ('auto', 'native auto auto', '0', '60'), got
+                assert 'video_recommended_for' not in got, got
+        start(release, **dict(deck, display=here))
+        had = ini.read_text()
+        for there in screens:
+            for any_rate in (1, -1):
+                rec, same, *_ = start(had, any_rate, **dict(deck, display=there))
+                assert rec == 2 and same == 2 and world == screens[there] and ini.read_text() == had, (here, there, same, world)
+            # ... with a limit, an effect or a size of the player's own: theirs, on every display, and never in use then
+            for change, drawn in [(('fps_target = 60', 'fps_target = 40'), screens[there]), (('ambient_occlusion = 2', 'ambient_occlusion = 3'), screens[there]),
+                                  (('resolution = auto\nrender = native auto auto', 'resolution = match\nrender = native 100 match'), there[:2])]:
+                assert change[0] in had, (change, had)
+                rec, same, *_ = start(had.replace(*change), **dict(deck, display=there))
+                assert same == (2 if drawn == screens[there] and 'render' in change[0] else 0) and world == drawn and ini.read_text() == had.replace(*change), (here, there, change, same, world)
+            # ... from before Fullscreen was one of them: nobody's window goes away, and only the row says so. In Game Mode, where
+            # a window has the whole screen too, and in Big Picture they stay in use
+            window = had.replace('fullscreen = 1', 'fullscreen = 0')
+            for more, use in [(dict(), 1), (dict(TEST_GAME_MODE='1'), 2), (dict(RECOMPLAUNCHER_MODE='bigpicture'), 2)]:
+                rec, same, *_ = start(window, **dict(deck, display=there), **more)
+                assert rec == 2 and same == use and ini.read_text() == window, (here, there, more, same)
+    # ... docked, and back in the hand, one start after the other: the same file, nothing noted, and a limit of the player's
+    # stays theirs without a note too
+    for change, use in [(('', ''), 2), (('fps_target = 60', 'fps_target = 40'), 0)]:
+        start(release, **deck)
+        text = ini.read_text().replace(*change)
+        for there in (tv, own, fhd, own, tv):
+            same = start(ini.read_text() if there != tv else text, **dict(deck, display=there))[1]
+            assert same == use and world == screens[there] and ini.read_text() == text and 'video_recommended_for' not in text, (change, there, same, world)
+    # (another PC in a window as large as its display: as before, "Not in use")
+    start(release, **radeon)
+    assert start(ini.read_text().replace('fullscreen = 1', 'fullscreen = 0'), TEST_GAME_MODE='1', **radeon)[1] == 1
+    # ... Aspect ratio changed on a TV: that shape's size, and back
+    for steps, want in [('', (1280, 720)), ('2', (960, 720)), ('20', (1280, 720)), ('3', (1152, 720))]:
+        assert start(release, **dict(deck, display=tv), TEST_ASPECT=steps)[1] == 2 and world == want, (steps, world)
+    # ... full screen waits for the first PLAY there too
+    waiting = start(release, **deck, TEST_SCREEN='')[2]
+    assert filled == '0 0 0' and (waiting['fullscreen'], waiting['fullscreen_from_play']) == ('1', '1'), (filled, waiting)
+    # ... a file that says something about what the preset sets is asked, unlike on another PC
+    for line in ('shadow_resolution = 4', 'draw_distance = 300', 'present_mode = mailbox', 'water_depth = 0', 'soft_shadows = 1'):
+        rec, *_ = start(line + '\n', **deck)
+        assert rec == 1 and ini.read_text() == line + '\n', line
+        rec, *_ = start(line + '\n', display=(1280, 800, 90))
+        assert rec == 2, line
+    # ... and a yes sets all of it, "Keep mine" none
+    for text in (old, old + 'video_recommended = none\n', 'resolution = auto\n'):
+        rec, *_ = start(text, **deck, TEST_YES='1')
+        got = values(ini)
+        assert rec == 1 and (got['resolution'], got['fps_target'], got['ambient_occlusion'], got['fullscreen']) == ('auto', '60', '2', '1'), got
+        assert 'video_recommended_for' not in got and got['video_recommended'] == 'done', got
+        assert start(ini.read_text(), **deck)[1] == 2
+    # What a Deck took as another PC, by its GPU alone in a version without the preset or with a copied file, stays that until its
+    # player says yes: another display gets that way's own, none of the preset's
+    asked = dict(dlss=0, TEST_GPU='AMD Radeon RX 550')
+    for here, there in [(own, tv), (tv, own), (fhd, tv), (own, fhd)]:
+        fresh = pictures(start(release, display=there, **asked)[2])
+        for late in (1, -1):
+            start(release, late, display=here, **asked)
+            had = ini.read_text()
+            rec, same, got, _ = start(had, display=there, LARECOMP_STEAM_DECK='1', **asked)
+            assert rec == 2 and same == 0 and pictures(got) == fresh, (here, there, late, got, fresh)
+            assert got['video_recommended_for'].startswith('%dx%d ' % there[:2]) and got['video_recommended_for'].endswith(' Medium'), got
+            for k in ('ambient_occlusion', 'shadow_resolution', 'draw_distance', 'appear_distance', 'present_mode', 'fullscreen'):
+                assert f'\n{k} = {got[k]}\n' in had, (k, got)
+    # ... on the same display nothing changes, and what the player had changed on that PC stays theirs, with the note of it
+    start(release, display=fhd, **asked)
+    had = ini.read_text()
+    taken = values(ini)
+    assert start(had, display=fhd, LARECOMP_STEAM_DECK='1', **asked)[1] == 0 and ini.read_text() == had
+    for change, group in [(('fps_target = 60', 'fps_target = 40'), 4), (('aniso16 = 1', 'aniso16 = 0'), 8), (('render = native 100 ', 'render = native 90 '), 1)]:
+        assert change[0] in had, (change, had)
+        text = had.replace(*change)
+        for there in (tv, own, fhd):
+            got = start(text, display=there, LARECOMP_STEAM_DECK='1', **asked)[2]
+            text = ini.read_text()
+            assert change[1] in text and got['video_recommended_for'].endswith(f' Medium {group}'), (change, there, got)
+            assert got['ambient_occlusion'] == taken['ambient_occlusion'] and got['resolution'] != 'auto', (change, there, got)
+        # (their yes to the preset, F1's row or its window: all of it, and the note is gone)
+        for does in 'ud':
+            start(text, display=tv, LARECOMP_STEAM_DECK='1', TEST_SCREEN=does, **asked)
+            got = values(ini)
+            assert 'video_recommended_for' not in got and (got['resolution'], got['fps_target'], got['aniso16']) == ('auto', '60', '1'), (change, does, got)
+            assert start(ini.read_text(), **deck)[1] == 2, (change, does)
+    # ... or chooses the preset in F1: nothing is left of what was taken before then, on any PC. Gone past, all of it is there
+    for more in (dict(LARECOMP_STEAM_DECK='1'), dict()):
+        start(release, display=fhd, **asked)
+        had = ini.read_text()
+        before = dict(x.split(' = ', 1) for x in had.splitlines() if ' = ' in x)
+        got = start(had, display=fhd, TEST_SCREEN='dD', **asked, **more)[2]  # (the effects are the next preset's to set)
+        assert pictures(got) == pictures(before) and got['video_recommended_for'] == before['video_recommended_for'], (more, got)
+        got = start(had, display=fhd, TEST_SCREEN='d', **asked, **more)[2]
+        assert 'video_recommended_for' not in got and got['ambient_occlusion'] == '2' and got['resolution'] == ('auto' if more else 'match'), (more, got)
+        chosen = ini.read_text()
+        same = start(chosen, display=tv, **asked, **more)[1]
+        assert ini.read_text() == chosen and world == ((1280, 720) if more else tv[:2]) and same == (2 if more else 0), (more, same, world)
+    # (... an NVIDIA card's yes to DLSS, in a file copied to one)
+    start(old, dlss=0, TEST_NGX_OFF='1', TEST_FILE='1', TEST_YES='1')
+    assert 'video_recommended_dlss = try' in ini.read_text()
+    rec, same, got, _ = start(ini.read_text(), dlss=0, LARECOMP_STEAM_DECK='1', TEST_GPU='AMD Radeon RX 550', display=own)
+    assert same == 0 and got['upscaler'] != 'dlss' and 'video_recommended_dlss' not in got and got['video_recommended_for'].endswith(' Medium'), got
+
+    # a player who answered: nothing changes, not a byte (a Deck with the preset's earlier 45 keeps it)
+    for answered in ['fps60 = 0\nfps_target = 45\nvideo_recommended = done\n', old + 'video_recommended = done\n', 'resolution = 1x\nfps60 = 0\nvideo_recommended = done\n']:
         rec, same, *_ = start(answered)
         assert rec == 2 and not same and ini.read_text() == answered
     # a file that says nothing about the picture (a launcher's, which starts the game with --play): a first start too
