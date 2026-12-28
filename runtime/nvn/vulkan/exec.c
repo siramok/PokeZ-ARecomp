@@ -509,6 +509,7 @@ static void begin_cb(VkCommandBuffer *cb, bool *begun) {
 }
 
 static void gp_mark(VkCommandBuffer cb, const char *fmt, ...);
+static void lb_mark(VkCommandBuffer cb, const char *name);
 static void ia_refresh(VkCommandBuffer cb);  // (the GPU-filled indirect parameters' private records, below)
 VkCommandBuffer vk_cmd(void) {
     Sub *s = sub();
@@ -552,6 +553,7 @@ VkCommandBuffer vk_upload_cmd(void) {
     Sub *s = sub();
     if (!s->upload_begun) {
         begin_cb(&s->upload, &s->upload_begun);
+        if (g_vk_labels) lb_mark(s->upload, "uploads");
         // after everything submitted before it: a submission's commands may start while the previous one's still run,
         // and these copies overwrite what those may read (textures being replaced, vertex cache pages)
         vk_full_barrier(s->upload);
@@ -678,7 +680,29 @@ void vk_devlost_dump(void) {
             else LOG("[vk]   #%llu %s\n", (unsigned long long)m, dl_ring[(m - 1) & (DL_N - 1)]);
         }
 }
+// LARECOMP_VK_LABELS (vk.h): each mark is a debug label too, open until the next mark of its command buffer or its end
+static bool lb_open[2];  // (the submission's main / upload command buffer)
+static void lb_end(int up) {
+    if (lb_open[up]) rec_CmdEndLabel(up ? subs[cur_sub].upload : subs[cur_sub].main);
+    lb_open[up] = false;
+}
+static void lb_mark(VkCommandBuffer cb, const char *name) {
+    int up = cb == subs[cur_sub].upload;
+    if (!up && cb != subs[cur_sub].main) return;
+    lb_end(up);
+    rec_CmdBeginLabel(cb, name);
+    lb_open[up] = true;
+}
+#define GP_ON (g_gpuprof_frame || g_vk_labels)
 static void gp_mark(VkCommandBuffer cb, const char *fmt, ...) {
+    if (g_vk_labels) {
+        char b[200];
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(b, sizeof b, fmt, ap);
+        va_end(ap);
+        lb_mark(cb, b);
+    }
     if (!g_gpuprof_frame || gp_n >= 511) return;
     if (!gp_qp) {
         VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 512};
@@ -797,6 +821,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     vc_flush();
     if (s->upload_begun) {
         vk_full_barrier(s->upload);  // uploads complete before anything in the main buffer reads them
+        lb_end(1);
         rec_EndCommandBuffer(s->upload);
         cbs[n++] = (VkCommandBufferSubmitInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->upload};
     }
@@ -804,7 +829,8 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     s->ts_skip = wait != VK_NULL_HANDLE;
     if (s->ts_win && !s->ts_skip) s->ts_win = false;  // (not the window image's after all: counted as game work)
     if (s->ts) rec_CmdWriteTimestamp2(s->main, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, prof_qp, (uint32_t)cur_sub * 3 + 1);
-    if (g_gpuprof_frame) gp_mark(s->main, "(between submissions: the GPU waits for the next one)");
+    if (GP_ON) gp_mark(s->main, "(between submissions: the GPU waits for the next one)");
+    lb_end(0);
     rec_EndCommandBuffer(s->main);
     cbs[n++] = (VkCommandBufferSubmitInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->main};
     VkSemaphoreSubmitInfo sig[2] = {{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_vk.timeline,
@@ -1982,6 +2008,35 @@ static void water_apply_pending(void);
 static void gtao_forget(NvnTexture *t);  // (vk_exec_texture_destroyed: the AO and water passes' saved targets)
 static void planar_replay_pending(void);
 static void planar_light_pending(void);
+// A pass's name in the GPU profile and the debug labels: the size of its targets (the game's; "drawn": what is rendered, the
+// render scale applied), then each bound colour slot with its format - slots can be empty in between, or the first
+// one - and the depth, with the layer drawn to (shadow cascades).
+static const char *fmt_name(VkFormat f, char b[12]) {
+    static const struct { VkFormat f; const char *n; } t[] = {
+        {VK_FORMAT_R8_UNORM, "R8"}, {VK_FORMAT_R8_UINT, "R8ui"}, {VK_FORMAT_R8G8_UNORM, "RG8"}, {VK_FORMAT_R8G8B8A8_UNORM, "RGBA8"},
+        {VK_FORMAT_R8G8B8A8_SRGB, "RGBA8srgb"}, {VK_FORMAT_B8G8R8A8_UNORM, "BGRA8"}, {VK_FORMAT_A2B10G10R10_UNORM_PACK32, "RGB10A2"},
+        {VK_FORMAT_R16_SFLOAT, "R16f"}, {VK_FORMAT_R16G16_SFLOAT, "RG16f"}, {VK_FORMAT_R16G16B16A16_SFLOAT, "RGBA16f"},
+        {VK_FORMAT_R32_SFLOAT, "R32f"}, {VK_FORMAT_B10G11R11_UFLOAT_PACK32, "RG11B10f"}, {VK_FORMAT_D16_UNORM, "D16"},
+        {VK_FORMAT_D32_SFLOAT, "D32f"}, {VK_FORMAT_D24_UNORM_S8_UINT, "D24S8"}, {VK_FORMAT_D32_SFLOAT_S8_UINT, "D32fS8"}};
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) if (t[i].f == f) return t[i].n;
+    snprintf(b, 12, "f%d", f);
+    return b;
+}
+static void pass_name(char *o, size_t n) {
+    NvnTexture *t0 = st.rt.depth;
+    int bound = 0;
+    for (int i = st.rt.ncolor - 1; i >= 0; i--) if (st.rt.color[i]) t0 = st.rt.color[i], bound++;
+    const TexBackend *tb = t0 ? t0->backend : NULL;
+    float sx = tb && tb->scalable ? tb->sx : 1, sy = tb && tb->scalable ? tb->sy : 1;
+    char f[12];
+    size_t l = (size_t)snprintf(o, n, "pass %ux%u (drawn %.0fx%.0f, image %ux%u): %d color", t0 ? t0->width : 0, t0 ? t0->height : 0,
+                                t0 ? t0->width * sx : 0, t0 ? t0->height * sy : 0, tb ? tb->width : 0, tb ? tb->height : 0, bound);
+    for (int i = 0; i < st.rt.ncolor && l < n; i++)
+        if (st.rt.color[i]) l += (size_t)snprintf(o + l, n - l, " %d:%s", i, fmt_name(vk_format(st.rt.color[i]->format), f));
+    if (st.rt.depth && l < n)
+        snprintf(o + l, n - l, ", depth %s layer %d", fmt_name(vk_format(st.rt.depth->format), f),
+                 st.rt.has_dview && (st.rt.dview.setmask & 2) ? (int)st.rt.dview.min_layer : 0);
+}
 static void begin_pass(void) {
     if (in_pass && !st.rt_dirty) return;
     vk_end_pass();
@@ -2026,20 +2081,10 @@ static void begin_pass(void) {
         dl_note("pass %d color %ux%u fmt %#x depth %p", st.rt.ncolor, t0n ? t0n->width : 0, t0n ? t0n->height : 0, t0n ? t0n->format : 0,
                 (void *)st.rt.depth);
     }
-    if (g_gpuprof_frame) {
-        NvnTexture *t0 = st.rt.ncolor ? st.rt.color[0] : NULL;
-        // (color: the game's size for the target; drawn: what is rendered - the render scale applied, as the pass's area)
-        const TexBackend *tb = t0 ? t0->backend : NULL;
-        float dsx = tb && tb->scalable ? tb->sx : 1, dsy = tb && tb->scalable ? tb->sy : 1;
-        gp_mark(cb, "pass: %d color %ux%u (drawn %.0fx%.0f) fmt %#x, depth %s", st.rt.ncolor, t0 ? t0->width : 0,
-                t0 ? t0->height : 0, t0 ? t0->width * dsx : 0, t0 ? t0->height * dsy : 0, t0 ? t0->format : 0,
-                st.rt.depth ? "yes" : "no");
-        if (!t0 && st.rt.depth && gp_n) {  // (depth only: shadow maps and the depth prepass, told apart by their size)
-            const TexBackend *db = st.rt.depth->backend;
-            size_t l = strlen(gp_label[gp_n - 1]);
-            snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, " %ux%u (image %ux%u) layer %d", st.rt.depth->width, st.rt.depth->height,
-                     db ? db->width : 0, db ? db->height : 0, st.rt.has_dview && (st.rt.dview.setmask & 2) ? (int)st.rt.dview.min_layer : 0);
-        }
+    if (GP_ON) {
+        char b[160];
+        pass_name(b, sizeof b);
+        gp_mark(cb, "%s", b);
     }
     VkRenderingAttachmentInfo ca[8], da = {0}, sa = {0};
     uint32_t w = 0, minw = UINT32_MAX, minh = UINT32_MAX;  // w: first attachment seen
@@ -3526,6 +3571,7 @@ static void build_pipeline(void *arg) {
             *(volatile int *)(uintptr_t)8 = 1;
     }
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, pp->driver_cache ? VK_NULL_HANDLE : g_vk.pcache, 1, &c.pi, NULL, &pp->pipe);
+    if (r == VK_SUCCESS) vk_name(VK_OBJECT_TYPE_PIPELINE, (uint64_t)pp->pipe, "vs %016llx fs %016llx", (unsigned long long)k->prog->hash[0], (unsigned long long)k->prog->hash[1]);
     t_build_vs = t_build_fs = 0, t_build_guess = false;
     t_build_state = NULL;
     SLOW_FEEDBACK_HIT();
@@ -8190,6 +8236,7 @@ static void build_compute(void *arg) {
     cp->gh = gh;
     t_build_state = &cp->p.state, t_build_slot = bs;
     VkResult r = vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &cp->pipe);
+    if (r == VK_SUCCESS) vk_name(VK_OBJECT_TYPE_PIPELINE, (uint64_t)cp->pipe, "cs %016llx (guest %llx)", (unsigned long long)gh, (unsigned long long)cp->code);
     t_build_vs = t_build_fs = 0;
     t_build_state = NULL;
     SLOW_FEEDBACK_HIT();
@@ -9592,8 +9639,8 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     if (cp->si->uses_gmem) below_prepare(cb, cp->si->uses_gmem_store);
     mr_cs = cp->records != 0;
     mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
-    gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx gmem %d%s", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
-            (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem, cp->variant ? " (sweep variant)" : "");
+    gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx %016llx gmem %d%s", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
+            (unsigned long long)st.program->stages[5].code_addr, (unsigned long long)cp->gh, cp->si->uses_gmem, cp->variant ? " (sweep variant)" : "");
     if (g_gpuprof_frame && gp_n) gp_cs[gp_n - 1] = cs_hash ? cs_hash : shader_stage_hash(&st.program->stages[5]);
     dl_note("dispatch %ux%ux%u cs %llx gmem %d", gx, gy, gz, (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem);
     if (dl_on > 0) vk_checkpoint(cb, dl_n);
@@ -11085,6 +11132,11 @@ static void draw_(CmdRec *r, bool indexed) {
         planar_capture(pr, pp, vl.used_streams, sets, ndyn, dyn, nv_dyn, gc_shift && (pr->vi->uses_gmem || pr->fi->uses_gmem), &pl_dc);
     if (nruns == 1 && !raster_discard)  // (the characters' draws, kept to be drawn again into the motion vectors)
         objmv_capture(pr, pp, vl.used_streams, sets, ndyn, dyn, nv_dyn, gc_shift && (pr->vi->uses_gmem || pr->fi->uses_gmem), &pl_dc);
+    if (g_vk_labels > 1) {  // (inside its pass's label)
+        char b[64];
+        snprintf(b, sizeof b, "draw vs %016llx fs %016llx", (unsigned long long)pr->hash[0], (unsigned long long)pr->hash[1]);
+        rec_CmdBeginLabel(cb, b);
+    }
     for (int ri = 0; ri < nruns; ri++) {
         if (nruns > 1 || run_gold[0]) {  // this run's tint: a fragment set of its own
             float rtint[RECOLOUR_TINT_FLOATS] = {0};
@@ -11105,6 +11157,7 @@ static void draw_(CmdRec *r, bool indexed) {
         } else if (!use_index) rec_CmdDraw(cb, count, run_n[ri], first, base_inst + run_at[ri]);
         else rec_CmdDrawIndexed(cb, icount, run_n[ri], 0, base_vertex, base_inst + run_at[ri]);
     }
+    if (g_vk_labels > 1) rec_CmdEndLabel(cb);
     if (lighting && nruns == 1 && planar_on())  // (and the lighting, onto the mirrored G-buffer)
         planar_light(own_pr, own_pp, fii, vset, dyn, nv_dyn, rs0, tint, vl.used_streams, &pl_dc);
     if (rd.n && rd_enabled()) {
@@ -12974,7 +13027,7 @@ static bool fsr2_copy(Prog *pr) {
     u[16] = fsr2_jx, u[17] = fsr2_jy, u[18] = 1.0f / w, u[19] = 1.0f / h;
     u[20] = react[0], u[21] = react[1], u[22] = u[23] = 0;
     VkCommandBuffer cb = vk_cmd();
-    if (g_gpuprof_frame) gp_mark(cb, "motion vectors %ux%u", w, h);
+    if (GP_ON) gp_mark(cb, "motion vectors %ux%u", w, h);
     vk_full_barrier(cb);
     // The jitter moves the scene right and down by up to a pixel (fsr2_frame_jitter): past half of one, nothing is drawn
     // on the centres of the first column / row, which kept what was there before. They take the next one's picture.
@@ -13088,7 +13141,7 @@ static bool fsr2_copy(Prog *pr) {
     int kind = taa_kind();
     static int last_kind;
     if (kind != last_kind) fr.reset = true, last_kind = kind;
-    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : kind == TAA_XESS ? "XeSS" : "FSR", w, h, ow, oh);
+    if (GP_ON) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : kind == TAA_XESS ? "XeSS" : "FSR", w, h, ow, oh);
     const int gp_before = gp_n;  // (FSR 3.1's passes add rows of their own, in sec)
     VkCommandBuffer sec = fsr2_cmd();
     bool ok = kind == TAA_DLAA ? vk_dlaa_record(g_vk.dev, sec, &fr)
@@ -13109,7 +13162,7 @@ static bool fsr2_copy(Prog *pr) {
     // renderer_texture_frame_fresh - which would wipe the copy below. Taken as done here.)
     renderer_texture_frame_fresh(dst), renderer_texture_level_fresh(dst), renderer_texture_first_write(dst);
     rec_CmdExecuteCommands(cb, 1, &sec);
-    if (g_gpuprof_frame) gp_mark(cb, "upscaled picture's copy %ux%u", ow, oh);
+    if (GP_ON) gp_mark(cb, "upscaled picture's copy %ux%u", ow, oh);
     vk_full_barrier(cb);
     VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                      .extent = {ow, oh, 1}};
@@ -13405,7 +13458,7 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     VkPipeline pipe = post_pipeline_kind(fs, kind, sten ? sten->format : VK_FORMAT_UNDEFINED,
                                          dst->format == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_UNDEFINED : dst->format);
     vk_full_barrier(cb);
-    if (g_gpuprof_frame) gp_mark(cb, "post %s %ux%u of %ux%u", fs, aw, ah, dst->width, dst->height);
+    if (GP_ON) gp_mark(cb, "post %s %ux%u of %ux%u", fs, aw, ah, dst->width, dst->height);
     VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(dst),
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                                     .loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : kind >= 3 ? VK_ATTACHMENT_LOAD_OP_LOAD
@@ -14959,7 +15012,7 @@ static TexBackend *water_surface(const TexBackend *copy, uint32_t cw, uint32_t c
     if (!da.imageView) return NULL;
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {cw, ch}}, .layerCount = 1, .pDepthAttachment = &da};
     vk_full_barrier(cb);
-    if (g_gpuprof_frame) gp_mark(cb, "water surfaces %ux%u, %u vertices", cw, ch, nv);
+    if (GP_ON) gp_mark(cb, "water surfaces %ux%u, %u vertices", cw, ch, nv);
     rec_CmdBeginRendering(cb, &ri);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     if (g_vk.vids) {
@@ -15054,7 +15107,7 @@ static void water_before(Prog *pr) {
     vk_full_barrier(vk_cmd());
     uint32_t w, h;
     gtao_content(cb, &w, &h);
-    if (g_gpuprof_frame) gp_mark(vk_cmd(), "copies before the water %ux%u", w, h);
+    if (GP_ON) gp_mark(vk_cmd(), "copies before the water %ux%u", w, h);
     if (!water_copy(&water.dsnap, db, VK_IMAGE_ASPECT_DEPTH_BIT, w, h) || (after && !water_copy(&water.csnap, cb, VK_IMAGE_ASPECT_COLOR_BIT, w, h))) return;
     vk_full_barrier(vk_cmd());
     water.snap = frame + 1;
@@ -15094,7 +15147,7 @@ static bool water_ripples(TexBackend *tb, VkImageView dnow, VkImageView dpre, co
     VkImageView in[3] = {dnow, dpre, post_view(tb)};
     post_pass_ex(vk_cmd(), "water_body.frag", in, 3, b, NULL, false, NULL, 0);
     post_pc_big = water_pc;
-    if (g_gpuprof_frame) gp_mark(vk_cmd(), "copy of the water %.0fx%.0f", wpc[26], wpc[27]);
+    if (GP_ON) gp_mark(vk_cmd(), "copy of the water %.0fx%.0f", wpc[26], wpc[27]);
     if (!water_copy(&water.wsnap, tb, VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)wpc[26], (uint32_t)wpc[27])) return false;
     out[0] = post_view(&water.wsnap), out[1] = post_view(b);
     return true;
@@ -15933,7 +15986,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
             rec_UpdateDescriptorSets(2, wr);
             vk_full_barrier(cb);
             const bool calm = own || objmv_plants() == 2;  // (at a cut without own: they keep the camera's motion, like the rest)
-            if (g_gpuprof_frame) gp_mark(cb, "motion of characters%s: %d draws", own ? " and plants" : "", n);
+            if (GP_ON) gp_mark(cb, "motion of characters%s: %d draws", own ? " and plants" : "", n);
             for (int pass = 0; pass < (own ? 2 : 1); pass++) {
                 VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(pass ? own : mvb),
                                                 .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = pass ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
@@ -16047,7 +16100,7 @@ static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageV
     for (int i = 0; i < 3; i++) { int n = (int)((float)(2 << i) * step + 0.5f); k.step[i] = n > 1 ? n : 1; }  // (5 x 5 reads each: 4, 8 and 16 pixels)
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
-    if (g_gpuprof_frame) gp_mark(cb, "plants' motion for DLSS %ux%u", w, h);
+    if (GP_ON) gp_mark(cb, "plants' motion for DLSS %ux%u", w, h);
     VkDescriptorSet set = vk_alloc_set(dsl);
     VkDescriptorBufferInfo bi = ubo_span(vk_transient_copy(&k, sizeof k, 256), sizeof k);
     VkImageView in[3] = {post_view(own), zv, sv}, out = post_view(mvb);

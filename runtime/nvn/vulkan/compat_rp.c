@@ -65,6 +65,11 @@ void vkc_vmaDestroyImage(VmaAllocator a, VkImage img, VmaAllocation mem) {
 VkResult vkc_vmaCreateImage(VmaAllocator a, const VkImageCreateInfo *ci, const VmaAllocationCreateInfo *ai, VkImage *img,
                             VmaAllocation *mem, VmaAllocationInfo *info) {
     VkResult r = vmaCreateImage(a, ci, ai, img, mem, info);
+    if (r == VK_SUCCESS && g_vk_labels)
+        vk_name(VK_OBJECT_TYPE_IMAGE, (uint64_t)*img, "image %ux%ux%u fmt %d mips %u%s%s%s%s", ci->extent.width, ci->extent.height,
+                ci->extent.depth * ci->arrayLayers, ci->format, ci->mipLevels, ci->samples > 1 ? " multisampled" : "",
+                ci->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT ? " target" : "",
+                ci->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT ? " depth" : "", ci->usage & VK_IMAGE_USAGE_STORAGE_BIT ? " storage" : "");
     if (r == VK_SUCCESS && format_is_ds(ci->format)) {
         pthread_mutex_lock(&rp_lock);
         uint64_t k = (uint64_t)*img;

@@ -211,10 +211,16 @@ void vk_fsr3_destroy(VkDevice dev) {
 
 // (the backend asks for vkGetBufferMemoryRequirements2KHR and calls what it gets: null unless that extension is enabled,
 // though the function is in Vulkan 1.1 itself. The KHR names are looked up without their suffix too.)
-// The labels it puts on its passes become rows of the GPU profile (LARECOMP_GPUPROF_AT).
+// The labels it puts on its passes become rows of the GPU profile (LARECOMP_GPUPROF_AT) and debug labels (LARECOMP_VK_LABELS).
 extern "C" void vk_gpuprof_mark_direct(VkCommandBuffer cb, const char *what);  // (exec.c)
-static void VKAPI_CALL label_begin(VkCommandBuffer cb, const VkDebugUtilsLabelEXT *l) { vk_gpuprof_mark_direct(cb, l->pLabelName); }
-static void VKAPI_CALL label_end(VkCommandBuffer) {}
+extern "C" int g_vk_labels;  // (vk.h)
+extern "C" PFN_vkCmdBeginDebugUtilsLabelEXT g_vk_label_begin;
+extern "C" PFN_vkCmdEndDebugUtilsLabelEXT g_vk_label_end;
+static void VKAPI_CALL label_begin(VkCommandBuffer cb, const VkDebugUtilsLabelEXT *l) {
+    vk_gpuprof_mark_direct(cb, l->pLabelName);
+    if (g_vk_labels) g_vk_label_begin(cb, l);
+}
+static void VKAPI_CALL label_end(VkCommandBuffer cb) { if (g_vk_labels) g_vk_label_end(cb); }
 static PFN_vkVoidFunction VKAPI_CALL proc(VkDevice dev, const char *name) {
     if (!strcmp(name, "vkCmdBeginDebugUtilsLabelEXT")) return (PFN_vkVoidFunction)label_begin;
     if (!strcmp(name, "vkCmdEndDebugUtilsLabelEXT")) return (PFN_vkVoidFunction)label_end;

@@ -908,6 +908,36 @@ void rec_CmdPushConstants(VkCommandBuffer cb, VkPipelineLayout layout, VkShaderS
     ENQ_END();
 }
 
+CMD_ARGS(CmdBeginLabel, uint32_t len;)  // then the name with its zero
+static void CmdBeginLabel_run(const void *p) {
+    const CmdBeginLabelArgs *a = p;
+    VkDebugUtilsLabelEXT l = {.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT, .pLabelName = after(a, sizeof *a)};
+    g_vk_label_begin(a->cb, &l);
+}
+void rec_CmdBeginLabel(VkCommandBuffer cb, const char *name) {
+    if (on <= 0) {
+        VkDebugUtilsLabelEXT l = {.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT, .pLabelName = name};
+        g_vk_label_begin(cb, &l);
+        return;
+    }
+    ENQ_T0();
+    uint32_t len = (uint32_t)strlen(name) + 1;
+    CmdBeginLabelArgs *a = push(CmdBeginLabel_run, sizeof *a, len);
+    *a = (CmdBeginLabelArgs){cb, len};
+    memcpy(after(a, sizeof *a), name, len);
+    commit();
+    ENQ_END();
+}
+CMD_ARGS(CmdEndLabel, char pad_;)
+static void CmdEndLabel_run(const void *p) { g_vk_label_end(((const CmdEndLabelArgs *)p)->cb); }
+void rec_CmdEndLabel(VkCommandBuffer cb) {
+    if (on <= 0) { g_vk_label_end(cb); return; }
+    ENQ_T0();
+    ((CmdEndLabelArgs *)push(CmdEndLabel_run, sizeof(CmdEndLabelArgs), 0))->cb = cb;
+    commit();
+    ENQ_END();
+}
+
 // (device.c's overlay: secondary command buffers the presenting thread recorded and ended before queuing this; their pool
 // is not touched again until the GPU finished the submission that executes them)
 CMD_ARGS(CmdExecuteCommands, uint32_t n;)  // then VkCommandBuffer[n]

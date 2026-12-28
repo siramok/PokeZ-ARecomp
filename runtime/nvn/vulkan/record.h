@@ -46,6 +46,10 @@ bool rec_set_recycle(void);        // a slot's sets are handed out again instead
 // n writes, each of one descriptor (buffer or image info), to sets from rec_alloc_set or real ones
 void rec_UpdateDescriptorSets(uint32_t n, const VkWriteDescriptorSet *w);
 
+// ---- names for graphics debuggers (LARECOMP_VK_LABELS=1, device.c vk_labels_init): a named stretch of the command buffer
+void rec_CmdBeginLabel(VkCommandBuffer cb, const char *name);
+void rec_CmdEndLabel(VkCommandBuffer cb);
+
 // ---- waits (any thread)
 uint64_t rec_submitted(void);          // the latest submission handed to the driver (the timeline value it signals)
 void rec_wait_submitted(uint64_t seq); // until the driver has submission seq (seq must have been passed to rec_QueueSubmit2)

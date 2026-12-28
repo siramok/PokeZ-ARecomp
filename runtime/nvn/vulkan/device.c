@@ -157,6 +157,7 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
     return VK_FALSE;
 }
 
+static bool dbg_ext;  // (the instance has VK_EXT_debug_utils: vk_labels_init)
 static bool ab_inst_ext, ab_on;  // (GPU address binding report: below, after g_fault_ext)
 static void ab_messenger_create(void);
 // LARECOMP_VK_VALIDATION=1: Khronos validation layer (MSYS2 package vulkan-validation-layers)
@@ -175,19 +176,20 @@ static void create_instance(void) {
     const char *gpuav = getenv("LARECOMP_VK_GPUAV");
     bool validate = strict || getenv("LARECOMP_VK_VALIDATION") != NULL || gpuav;
     bool want_ab = !ENV("LARECOMP_VK_ADDR_REPORT") || atoi(ENV("LARECOMP_VK_ADDR_REPORT")) != 0;
+    bool want_lb = ENV("LARECOMP_VK_LABELS") && atoi(ENV("LARECOMP_VK_LABELS")) > 0;
     {   // the window's HDR colour spaces (HDR10, scRGB) for F1 > Video > HDR (create_swapchain), where the loader has them;
-        // debug utils for the GPU address binding report (ab_*)
+        // debug utils for the GPU address binding report (ab_*) and the debug labels (vk_labels_init)
         uint32_t na = 0;
         vkEnumerateInstanceExtensionProperties(NULL, &na, NULL);
         VkExtensionProperties *av = calloc(na ? na : 1, sizeof *av);
         vkEnumerateInstanceExtensionProperties(NULL, &na, av);
         for (uint32_t i = 0; i < na; i++) {
             if (!strcmp(av[i].extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) ext[n_ext++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
-            if (!strcmp(av[i].extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) && want_ab) ab_inst_ext = true;
+            if (!strcmp(av[i].extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) ab_inst_ext = want_ab, dbg_ext = want_ab || want_lb;
         }
         free(av);
     }
-    if (ab_inst_ext && !validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    if (dbg_ext && !validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
     vk_xess_prepare();
     vk_xess_instance_exts(ext, &n_ext, 18);  // (XeSS, when it is chosen: what its library asks for)
     vk_dlaa_instance_exts(ext, &n_ext, 19);  // (DLAA: what NGX needs; one place kept for the validation layer's)
@@ -217,9 +219,10 @@ static void create_instance(void) {
         ci.pNext = NULL;
         validate = false;
         r = vkCreateInstance(&ci, NULL, &g_vk.inst);
-        ab_inst_ext = false;  // (debug utils went with the layer)
+        ab_inst_ext = dbg_ext = false;  // (debug utils went with the layer)
     }
     validating = validate;
+    if (validate) dbg_ext = true;
     if (r != VK_SUCCESS) FATAL("vkCreateInstance: %d (is a Vulkan 1.3 driver installed?)\n", r);
     if (validate && want_ab) ab_inst_ext = true;
     ab_messenger_create();
@@ -245,6 +248,34 @@ static void create_instance(void) {
 static bool has_ext(VkExtensionProperties *e, uint32_t n, const char *name) {
     for (uint32_t i = 0; i < n; i++) if (!strcmp(e[i].extensionName, name)) return true;
     return false;
+}
+
+// ---- LARECOMP_VK_LABELS=1 (vk.h): names in a graphics debugger's or profiler's lists
+int g_vk_labels;
+PFN_vkCmdBeginDebugUtilsLabelEXT g_vk_label_begin;
+PFN_vkCmdEndDebugUtilsLabelEXT g_vk_label_end;
+static PFN_vkSetDebugUtilsObjectNameEXT set_name;
+static void vk_labels_init(void) {  // (once the device is there)
+    int want = ENV("LARECOMP_VK_LABELS") ? atoi(ENV("LARECOMP_VK_LABELS")) : 0;
+    if (want <= 0) return;
+    if (dbg_ext) {
+        g_vk_label_begin = (PFN_vkCmdBeginDebugUtilsLabelEXT)vkGetInstanceProcAddr(g_vk.inst, "vkCmdBeginDebugUtilsLabelEXT");
+        g_vk_label_end = (PFN_vkCmdEndDebugUtilsLabelEXT)vkGetInstanceProcAddr(g_vk.inst, "vkCmdEndDebugUtilsLabelEXT");
+        set_name = (PFN_vkSetDebugUtilsObjectNameEXT)vkGetInstanceProcAddr(g_vk.inst, "vkSetDebugUtilsObjectNameEXT");
+    }
+    if (g_vk_label_begin && g_vk_label_end) g_vk_labels = want;
+    LOG("[vk] debug labels %s\n", g_vk_labels ? "on (LARECOMP_VK_LABELS)" : "asked for, but there is no VK_EXT_debug_utils");
+}
+void vk_name(VkObjectType type, uint64_t handle, const char *fmt, ...) {
+    if (!g_vk_labels || !set_name || !handle) return;
+    char b[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    VkDebugUtilsObjectNameInfoEXT ni = {.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT, .objectType = type,
+                                        .objectHandle = handle, .pObjectName = b};
+    set_name(g_vk.dev, &ni);
 }
 
 // Discrete GPU first, Vulkan 1.3 before 1.2; needs Vulkan 1.2 and a queue that can present. A Vulkan 1.2 GPU does
@@ -1238,6 +1269,7 @@ static void create_device(void) {
 #endif
     if (created != VK_SUCCESS)
         FATAL("vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev) failed: %d (%s:%d)\n", created, __FILE__, __LINE__);
+    vk_labels_init();
     vk_xess_device(g_vk.inst, g_vk.phys, g_vk.dev, &di);
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
 #define VK_LOAD_COMMAND(f)                                                                                            \

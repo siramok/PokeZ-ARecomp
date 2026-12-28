@@ -305,3 +305,10 @@ VkShaderModule vk_builtin_shader(const char *name);  // internal shaders (clear,
 // ---- device / window (device.c)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 void vk_save_png_later(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h, bool bgr);  // (on a thread of its own)
+
+// LARECOMP_VK_LABELS=1 (device.c vk_labels_init): the GPU profile's rows (exec.c gp_mark) as debug labels, and names for
+// the images and pipelines, for NVIDIA Nsight Graphics, RenderDoc and AMD's profiler. =2: a label for every draw too.
+extern int g_vk_labels;
+extern PFN_vkCmdBeginDebugUtilsLabelEXT g_vk_label_begin;
+extern PFN_vkCmdEndDebugUtilsLabelEXT g_vk_label_end;
+void vk_name(VkObjectType type, uint64_t handle, const char *fmt, ...);  // (nothing without the labels)

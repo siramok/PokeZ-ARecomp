@@ -125,6 +125,7 @@ python -I tools/devtools/analysis/cells.py tools/devtools/analysis build/fullcap
 |---|---|
 | `LARECOMP_VK_GPUAV=1` | Validação assistida pela GPU: erros que só aparecem com os shaders rodando. Poucos fps. Precisa da camada (`vulkan-validation-layers` do MSYS2) e de `VK_LAYER_PATH=C:\msys64\ucrt64\bin`. `=2` mantém também as verificações principais. |
 | `LARECOMP_HIDDEN=1` | Roda sem janela na tela, para testes por script. |
+| `LARECOMP_VK_LABELS=1` | Nomes para cada render pass, dispatch e cópia, para as imagens e os pipelines (os hashes dos seus shaders), para NVIDIA Nsight Graphics, RGP da AMD e RenderDoc. `=2` dá nome também a cada draw. |
 | `LARECOMP_INPUT=<frame:BOTÃO:frames,...>` | Entrada de controle por script. |
 | `LARECOMP_SHOT_AT=<frames>` | Salva a imagem do jogo nesses frames em `build/frames/`. |
 | `LARECOMP_SHADER_FLAT=0/1` | Forma de shader em linha reta desligada / ligada. |
