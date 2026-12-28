@@ -18,11 +18,17 @@ static void panels(void) {
     enum { L = UI_LEFT, R = UI_RIGHT, B = UI_BOTTOM, T = UI_TOP };
     static const struct { const char *name; float x0, y0, x1, y1; int wide, tall; float scale; } c[] = {
         {"the main menu's left shade", -960, -540, -168, 540, L, B | T, 1},
+        {"the same as it slides in", -1004.5f, -540, -212.5f, 540, L, B | T, 1},
+        {"and out", -978.3f, -540, -186.3f, 540, L, B | T, 1},
+        {"the donut shop's, sliding out", -1013.5f, -540, -155.4f, 540, L, B | T, 1},
+        {"a side panel at the right, sliding in", 212.5f, -540, 1004.5f, 540, R, B | T, 1},
+        {"one that waits outside", -1760, -540, -960, 540, 0, B | T, 1},
         {"the rank-up's panel", -969, -540, 172, 540, L, B | T, 1},
         {"Mable's research", -960, -539, 10, 541, L, B | T, 1},
         {"the results' corner shade", -962, 27, -120, 542, L, T, 1},
         {"a link battle's backdrop", -594, -58, 962, 542, R, T, 1},
         {"the other corner", -962, -542, 594, 58, L, B, 1},
+        {"a light across a corner", -1000, -544, 80, 242, 0, 0, 1},  // (the Pokédex's, the rank-up's letters: not cut off there)
         {"a full-height light in the middle", -192, -540, 108, 540, 0, B | T, 1},
         {"a menu's title", -960, 380, -420, 540, 0, 0, 1},          // (letters that end at two edges)
         {"a portrait", 380, -540, 960, -100, 0, 0, 1},              // (at two edges, but smaller)
@@ -44,23 +50,27 @@ static void panels(void) {
         if (wide != c[i].wide || tall != c[i].tall) printf("%s: %d in a wide window, %d in a tall one\n", c[i].name, wide, tall), bad++;
     }
 }
-// ---- letters and pictures as wide as a backdrop (ui_panes.h), with the size of their image
+// ---- letters and logos as wide as a backdrop (ui_panes.h), by their image and how often it lies on the pane
 static void pictures(void) {
-    static const struct { const char *name; float x0, y0, x1, y1; unsigned w, h; bool picture; } c[] = {
-        {"a Rogue Mega Pokémon's name, green", -956, -623, 964, -143, 1920, 480, true},
-        {"the same, blue", -946, -622, 954, -142, 1920, 480, true},
-        {"a link battle's start", -1000, -326, 1000, 274, 500, 150, true},
-        {"a line behind a battle's VS", -2088, -493, 497, 748, 980, 444, true},  // (turned: 2.3 high)
-        {"a logo", -1061, -519, 1061, 519, 2600, 1300, true},
-        {"the title's glow", -171, -1411, 1989, 309, 256, 256, false},
-        {"the map's shade", -512, -1560, 1536, 488, 512, 512, false},
-        {"a backdrop", -962, -542, 962, 542, 1924, 1084, false},
-        {"a message's backing", -960, -540, 960, -160, 6, 380, false},
-        {"an icon", 300, 300, 400, 400, 200, 100, false},
+    static const struct { const char *name; unsigned w, h; float across, down; bool picture; } c[] = {
+        {"a Rogue Mega Pokémon's name", 1920, 480, 1, 1, true},
+        {"a link battle's start", 500, 150, 1, 1, true},
+        {"a line behind a battle's VS", 980, 444, 1, 1, true},
+        // (the opening's logo: its colours are 2.12 high, the red, green and blue layers over them 1.92, and its glow grows from
+        // 1.93 to 1.99 of the screen's 2)
+        {"a logo's colours", 2860, 1430, 1, 1, true},
+        {"its layers and its glow", 2600, 1300, 1, 1, true},
+        {"the title's glow", 256, 256, 1, 1, false},
+        {"the map's haze", 512, 512, 1, 1, false},
+        {"a backdrop", 1920, 1080, 1, 1, false},
+        {"another", 962, 542, 1, 1, false},
+        {"a battle's wipe", 1522, 864, 1, 1, false},
+        {"the results' backdrop, ten times one over the other", 1890, 108, 1, -10, false},
+        {"a message's backing", 6, 380, 1, 1, false},
     };
     for (size_t i = 0; i < sizeof c / sizeof *c; i++) {
-        float lo[2] = {c[i].x0 / 960, c[i].y0 / 540}, hi[2] = {c[i].x1 / 960, c[i].y1 / 540};
-        if (ui_picture(lo, hi, c[i].w, c[i].h) != c[i].picture) printf("%s: taken for %s\n", c[i].name, c[i].picture ? "a backdrop" : "a picture"), bad++;
+        float laid[8] = {[0] = c[i].across, [5] = c[i].down};
+        if (ui_picture(c[i].w, c[i].h, laid) != c[i].picture) printf("%s: taken for %s\n", c[i].name, c[i].picture ? "a backdrop" : "a picture"), bad++;
     }
 }
 // ---- a pane drawn with the whole window as its viewport must land on the same pixels as in its box
@@ -245,9 +255,10 @@ static void layouts(void) {
     boxed = false;
     layout("a 16:9 window", 0, 3, (const int[]){9, 9, 9});
     if (g_rec_note) printf("records are noted at 16:9\n"), bad++;
-    // the wipes, by the layout's name: whole, in a window that isn't 16:9
-    static const struct { const char *name; bool wipe; } n[] = {{"transition_dim_00", true}, {"transition_dim_simple_01", true}, {"transition_prebattle_00", true},
-        {"transition_switch_00", true}, {"transition_title_00", false}, {"transition_rankup_00", false}, {"hud_minimap_top_00", false}, {"transition", false}, {"", false}, {NULL, false}};
+    // the wipes and what is drawn over a place in the world, by the layout's name: whole, in a window that isn't 16:9
+    static const struct { const char *name; uint32_t kind; } n[] = {{"transition_dim_00", LAYOUT_WIPE}, {"transition_dim_simple_01", LAYOUT_WIPE}, {"transition_prebattle_00", LAYOUT_WIPE},
+        {"transition_switch_00", LAYOUT_WIPE}, {"field_action_help_00", LAYOUT_WORLD}, {"transition_title_00", 0}, {"transition_rankup_00", 0},
+        {"hud_minimap_top_00", 0}, {"transition", 0}, {"", 0}, {NULL, 0}};
     static Cpu cpu;
     static const char *object[8];
     cpu.x[0] = (uint64_t)(uintptr_t)object, the_layout = &cpu;
@@ -255,11 +266,11 @@ static void layouts(void) {
         for (int k = 0; k < 2; k++)
             for (size_t i = 0; i < sizeof n / sizeof *n; i++) {
                 names = known, boxed = k, object[6] = n[i].name;
-                bool wipe = known && k && n[i].wipe;
-                layout(n[i].name ? n[i].name : "no name", 0, 3, wipe ? (const int[]){0, 0, 0} : k ? (const int[]){0, 1, 1} : (const int[]){9, 9, 9});
+                uint32_t kind = known && k ? n[i].kind : 0;
+                layout(n[i].name ? n[i].name : "no name", 0, 3, kind ? (const int[]){0, 0, 0} : k ? (const int[]){0, 1, 1} : (const int[]){9, 9, 9});
                 uint32_t tag;
                 memcpy(&tag, &draws[1]->f[2], 4);
-                if (((tag & ~LAYOUT_BITS) == LAYOUT_PIECE && (tag & LAYOUT_WIPE)) != wipe) printf("%s: wipe %d\n", n[i].name, !wipe), bad++;
+                if (k && (tag & (LAYOUT_WIPE | LAYOUT_WORLD)) != kind) printf("%s: %x, not %x\n", n[i].name, tag, kind), bad++;
             }
     names = boxed = false, the_layout = NULL;
     hooked_by_mod = true;
