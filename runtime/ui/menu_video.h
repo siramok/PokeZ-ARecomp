@@ -164,11 +164,8 @@ static void row_resolution(bool in_game, bool la) {
     (void)la;
     enum { N = 64 };
     struct Size { int w, h; } e[N];  // (0 x 0: Native)
-    int sizes[62][2], ns = 0, nw = 0, nh = 0, n = 1, cur = 0, def = 0;
-    const bool deck = settings_deck_model() && g_video_rec.profile == VPROF_DECK;  // (on a bigger screen its default isn't Native)
+    int sizes[62][2], ns = 0, nw = 0, nh = 0, n = 1, cur = 0;
     const bool known = settings_native(&nw, &nh);
-    int dw = 0, dh = 0;
-    if (deck) settings_video_res(&dw, &dh);
     double ww = 0, wh = 0;  // Native as shown
     if (in_game) video_native(&ww, &wh);
     else if (known) ww = nw, wh = nh;
@@ -176,7 +173,6 @@ static void row_resolution(bool in_game, bool la) {
     e[0] = {0, 0};
     for (int i = 0; i < ns; i++) {
         if (sizes[i][0] == g_settings.res_w && sizes[i][1] == g_settings.res_h) cur = n;
-        if (deck && sizes[i][0] == dw && sizes[i][1] == dh) def = n;
         e[n++] = {sizes[i][0], sizes[i][1]};
     }
     char lb[N][64];
@@ -187,7 +183,7 @@ static void row_resolution(bool in_game, bool la) {
         else snprintf(lb[i], sizeof lb[i], "%s", TR("Native", "Nativa"));
         names[i] = lb[i];
     }
-    if (opt_choice(TR("Output resolution", "Resolução de saída"), &cur, names, n, def,
+    if (opt_choice(TR("Output resolution", "Resolução de saída"), &cur, names, n, 0,
                    TR("The size of the finished picture. Native is your display's own, and the sharpest. Smaller sizes your "
                       "display reports are enlarged by the Scaling filter: faster and blurrier. Your display's mode isn't "
                       "changed.\nCPU: none. GPU: high.",
@@ -447,7 +443,7 @@ static void row_scaling_filter(bool in_game, bool la) {
         g_settings.upscaler = f ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
 }
 
-// Draw, Appear and Loading distance as one (each on its own under Advanced)
+// Draw distance, People & Pokémon distance and Loading distance as one (each on its own under Advanced)
 static void view_distance_set(int pct) {
     g_settings.draw_dist = g_settings.appear_dist = g_settings.load_dist = pct;
     launcher_drawdist_kick(), launcher_popin_kick();
@@ -475,23 +471,24 @@ static void row_view_distance(bool in_game, bool la) {
 
 // What the preset sets, in this order. Resolution, upscaling, the frame rate, the textures, Depth of field, Bloom and the
 // looks of taste (Vivid water, Sharpening) are the player's own: it leaves them alone.
-struct VideoPreset { int shadows, soft, contact, ao, gi, reflections, depth, caustics, view, detail; };
+struct VideoPreset { int shadows, soft, contact, ao, gi, reflections, depth, caustics, view, detail, people; };
 static const VideoPreset k_presets[] = {
-    {1, 0, 0, 0, 0, 0, 0, 0, 100, 0},  // Original: as on the Switch
-    {2, 0, 0, 1, 0, 1, 0, 0, 100, 0},  // Medium
-    {2, 1, 1, 2, 1, 1, 1, 0, 150, 0},  // High
-    {4, 1, 1, 3, 3, 1, 1, 1, 200, 1},  // Ultra
+    {1, 0, 0, 0, 0, 0, 0, 0, 100, 0, 20},  // Original: as on the Switch
+    {2, 0, 0, 1, 0, 1, 0, 0, 100, 0, 20},  // Medium
+    {2, 1, 1, 2, 1, 1, 1, 0, 150, 0, 25},  // High
+    {4, 1, 1, 3, 3, 1, 1, 1, 200, 1, 30},  // Ultra
 };
 static VideoPreset preset_now(void) {
     return {g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res, g_settings.soft_shadows, g_settings.contact_shadows,
             g_settings.gtao, g_settings.ssgi, g_settings.water_ssr, g_settings.water_depth, g_settings.water_caustics, view_distance(),
-            g_settings.full_detail};
+            g_settings.full_detail, g_settings.people_limit};
 }
 static void preset_set(const VideoPreset *p) {
     const bool detail = g_settings.full_detail;
     g_settings.shadow_res = p->shadows, g_settings.soft_shadows = p->soft;
     g_settings.contact_shadows = p->contact, g_settings.gtao = p->ao, g_settings.ssgi = p->gi, g_settings.water_ssr = p->reflections;
     g_settings.water_depth = p->depth, g_settings.water_caustics = p->caustics, g_settings.full_detail = p->detail;
+    g_settings.people_limit = p->people;
     view_distance_set(p->view);
     if (g_settings.full_detail && !detail) launcher_maxlod_kick();
 }
@@ -513,14 +510,14 @@ static void row_preset(bool in_game, bool la) {
     const char *help = TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. From Medium to "
                           "Ultra each step looks better and costs FPS. Custom: your own mix.\n\n"
                           "Steam Deck: the best mix measured on one, and a good start for other handhelds. It also sets Output "
-                          "resolution Native (about 1280 x 720 for a Deck on a bigger screen), Render scale 100%, no upscaling or "
-                          "frame generation, 45 FPS (LCD model: 40, before game version 2.0.2: 30), V-Sync Fast, Anti-aliasing and Texture filtering.\n\n"
+                          "resolution Native, Render scale 100%, no upscaling or frame generation, 45 FPS (LCD model: 40, "
+                          "before game version 2.0.2: 30), V-Sync Fast, Anti-aliasing and Texture filtering.\n\n"
                           "No preset changes Textures, Sharpening, Depth of field, Bloom or Vivid water.",
                           "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. De Médio a Ultra, cada "
                           "passo fica mais bonito e custa FPS. Personalizado: a sua própria mistura.\n\n"
                           "Steam Deck: a melhor mistura medida em um, e um bom começo para outros portáteis. Também ajusta a "
-                          "Resolução de saída Nativa (cerca de 1280 x 720 para um Deck em uma tela maior), a Escala de renderização em "
-                          "100%, sem upscaling nem geração de quadros, 45 FPS (modelo LCD: 40, antes da versão 2.0.2 do jogo: 30), V-Sync Rápido, Anti-aliasing e "
+                          "Resolução de saída Nativa, a Escala de renderização em 100%, "
+                          "sem upscaling nem geração de quadros, 45 FPS (modelo LCD: 40, antes da versão 2.0.2 do jogo: 30), V-Sync Rápido, Anti-aliasing e "
                           "Filtragem de texturas.\n\n"
                           "Nenhuma muda Texturas, Nitidez, Profundidade de campo, Bloom ou Água vívida.");
     if (!opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, settings_deck_model() ? DECK : 0, help) || cur == N) return;
