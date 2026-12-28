@@ -10040,7 +10040,9 @@ static void draw(CmdRec *r, bool indexed) {
         if (xm_before && xm_clash()) xm_end_shared(xm_back_n);
         xm_draw = xm_prepare();
         xw_more = 0;
-        xw_draw = xm_draw ? -1 : xw_prepare();
+        // (buffers below the import get imports of their own on 2.0.2 only. Where the other versions put the characters'
+        // buffers was never checked: their transform feedback stays as in v0.1.34)
+        xw_draw = xm_draw || !game_is_202() ? -1 : xw_prepare();
         if (!xm_draw && xm_back_n) xm_end_shared(xm_back_n);  // (this one writes to the heap itself)
         static int nlog;
         if (nlog++ < 24)
