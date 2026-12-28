@@ -9,6 +9,7 @@
 // lowest: a lowest size between two steps (35 %, 85 %), and a step above it that doesn't fit
 // tried: vsync, a clock that follows, and a next step that doesn't fit: how long the frames are late for the tries
 // out-of-reach: vsync, a clock that follows, and a GPU too slow for the target at any size: a smaller picture gains nothing
+// cpu-only: the CPU is the limit all the time, and a size in the middle would fit: how small the looks at smaller sizes get
 // no-timer: a GPU whose times can't be read
 typedef struct {
     double hz, limit, a, b, up, cpu;       // ms of the GPU's work at 1.00: fixed, with the area, the upscaler's; ms of the CPU's
@@ -98,6 +99,12 @@ static bool any_pc(const char *group, int i, Any *p) {
         p->secs = 900, p->count_from = 120;
         return true;
     }
+    if (!strcmp(group, "cpu-only")) {
+        if (i >= 4) return false;
+        p->hz = i == 0 ? 60 : 144, p->limit = 60, p->cpu = 22, p->a = 4, p->b = 16;
+        p->fifo = i == 0 || i == 3, p->vrr = i == 3, p->holds = i < 2, p->count_from = 60;
+        return true;
+    }
     if (!strcmp(group, "no-timer")) {
         if (i >= 4) return false;
         *p = (Any){.hz = i == 1 ? 60 : 165, .limit = i == 0 ? 0 : 60, .a = i < 2 ? 1 : 2, .b = i < 2 ? 4 : 20, .cpu = i == 0 ? 10 : i == 1 ? 25 : 0,
@@ -121,7 +128,8 @@ static double any_fps(const Any *p, double f) {
 }
 
 // Prints: size and frames a second on average, changes a minute, the last size, s until the full size was back (-1: never), the largest
-// size that is as fast as any, its frames a second, and the share of the time spent on frames half as long again as at that size
+// size that is as fast as any, its frames a second, the share of the time spent on frames half as long again as at that size, and
+// the smallest size
 static int any_run(const char *group, int number) {
     static char start[40];
     Any p;
@@ -134,7 +142,7 @@ static int any_run(const char *group, int number) {
     for (int i = 3; i <= 10; i++) if (any_fps(&end, i == 3 ? 1.0 / 3 : i / 10.0) >= 0.985 * best) ideal = i == 3 ? 1.0 / 3 : i / 10.0;
     g_deck = p.deck, g_rng = 7;
     const double lines = p.deck ? 800 : 2160, R = 1000 / p.hz;
-    double now = 1, gpu = -1, size = 0, secs = 0, last = -1, back = -1, behind = 0;  // (behind: s of frames that missed a refresh)
+    double now = 1, gpu = -1, size = 0, secs = 0, last = -1, back = -1, behind = 0, least = 1;  // (behind: s of frames that missed a refresh)
     int frames = 0, changes = 0;
     g_settings.dyn_lowest = p.lowest;
     while (now < p.secs) {
@@ -153,11 +161,11 @@ static int any_run(const char *group, int number) {
         double slower = p.holds ? 1 : fmin(3, fmax(1, p.util * q / g));
         if (p.drops > 0) slower = fmin(1 / (1 - p.drops), fmax(1, 0.9 * q / g));
         gpu = g * slower;
-        if (now > p.count_from) size += f * q, secs += q, frames++, behind += q > 1.5 * 1000 / best ? q : 0;
+        if (now > p.count_from) size += f * q, secs += q, frames++, least = fmin(least, f), behind += q > 1.5 * 1000 / best ? q : 0;
         now += q / 1000;
     }
-    printf("%.3f %.2f %.2f %.2f %.0f %.2f %.2f %.4f | %g Hz, limit %g, GPU %.1f + %.1f + %.1f ms, CPU %.1f ms%s%s%s, %s\n", size / secs, frames * 1000 / secs,
-           changes / ((p.secs - p.count_from) / 60), last, back, ideal, best, behind / secs, p.hz, p.limit, p.a, p.b, p.up, p.cpu, p.fifo ? ", vsync" : "",
+    printf("%.3f %.2f %.2f %.2f %.0f %.2f %.2f %.4f %.2f | %g Hz, limit %g, GPU %.1f + %.1f + %.1f ms, CPU %.1f ms%s%s%s, %s\n", size / secs, frames * 1000 / secs,
+           changes / ((p.secs - p.count_from) / 60), last, back, ideal, best, behind / secs, least, p.hz, p.limit, p.a, p.b, p.up, p.cpu, p.fifo ? ", vsync" : "",
            p.vrr ? " with VRR" : "", p.unknown ? " (rate not known)" : "", p.drops > 0 ? "clock drops" : p.holds ? "times hold" : "clock follows");
     return 0;
 }
