@@ -511,6 +511,7 @@ static void begin_cb(VkCommandBuffer *cb, bool *begun) {
 static void gp_mark(VkCommandBuffer cb, const char *fmt, ...);
 static void lb_mark(VkCommandBuffer cb, const char *name);
 static void ia_refresh(VkCommandBuffer cb);  // (the GPU-filled indirect parameters' private records, below)
+static bool ia_fresh(void);
 VkCommandBuffer vk_cmd(void) {
     Sub *s = sub();
     if (!s->main_begun) {
@@ -536,7 +537,7 @@ VkCommandBuffer vk_cmd(void) {
             rec_CmdWriteTimestamp2(s->main, VK_PIPELINE_STAGE_2_NONE, prof_qp, (uint32_t)cur_sub * 3);
             s->ts = true;
         }
-        ia_refresh(s->main);  // (the CPU's parameter writes before this submission; under the overlap only)
+        if (!ia_fresh()) ia_refresh(s->main);  // (the CPU's parameter writes before this submission; under the overlap only)
     }
     return s->main;
 }
@@ -11145,8 +11146,8 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     // What it samples, for the barriers. Not for a shader that writes more than its targets: images, guest memory (transform
     // feedback too), or the count of reads outside the heap's import, which any that reads guest memory keeps
-    const bool only_targets = !nstore && !xfb_on && !pr->vi->uses_gmem && !pr->fi->uses_gmem && !pr->vi->uses_gmem_store && !pr->fi->uses_gmem_store;
-    const int nreads = !only_targets ? REC_READS_UNSAID : nset_views < 0 || nset_views == 128 ? REC_READS_ANY : nset_views;
+    const bool stores = nstore || xfb_on || pr->vi->uses_gmem_store || pr->fi->uses_gmem_store;
+    const int nreads = stores ? REC_READS_UNSAID : pr->vi->uses_gmem || pr->fi->uses_gmem ? REC_COUNTS_READS : nset_views < 0 || nset_views == 128 ? REC_READS_ANY : nset_views;
     nset_views = -1;
     for (int ri = 0; ri < nruns; ri++) {
         if (nruns > 1 || run_gold[0]) {  // this run's tint: a fragment set of its own
@@ -11820,6 +11821,24 @@ static void ia_check_window(void) {
     ia_lo = gmem_lo;
 }
 
+// (LARECOMP_IMAGE_BARRIERS=3) Has a submission's start nothing new for the records? A frame is one list of the game's in a dozen
+// submissions, and each refreshed them all: 13 dispatches with a barrier on both sides, 26 of the 104 barriers left. What they
+// are made of changes with the list (its snapshot: the count, first and base words), with a block's caps or a new block, and
+// where the GPU writes (the instance counts). In the middle of a list without any of those a refresh finds what it found, or
+// what the game has written there meanwhile for its next frame.
+static bool ia_new_caps;                 // a slot's caps changed, or it is new
+static uint32_t ia_caps[IA_CAP];         // (its instances; the buffer itself is slow to read)
+static uint64_t ia_item, ia_writes;      // the list of the last refresh; rec_buffer_writes then
+static uint64_t stat_ia_skip;
+static bool ia_fresh(void) {
+    extern uint64_t rq_current_item(void);
+    uint64_t n, q = rq_current_item();
+    if (!rec_buffer_writes(&n) || !ia_n) return false;
+    if (!q || q != ia_item || n != ia_writes || ia_new_caps || ia_ready != ia_n || gmir_on || ia_gm != gmem_buf || ia_lo != gmem_lo) return false;
+    stat_ia_skip++;
+    return true;
+}
+
 // Fill every known slot from the heap now (outside a pass: after a dispatch, at a submission's start)
 static void ia_refresh(VkCommandBuffer cb) {
     if (!ia_n || !ia_on() || in_pass) return;
@@ -11848,13 +11867,15 @@ static void ia_refresh(VkCommandBuffer cb) {
     vk_full_barrier(cb);  // (the records before the draws read them as indirect parameters)
     ss_forget();          // (a compute pipeline and set bound: the next draw sets its own again)
     ia_ready = ia_n;
+    ia_new_caps = false, ia_item = rq_current_item();
+    (void)rec_buffer_writes(&ia_writes);
     stat_ia_refresh++;
     static uint64_t next_log;
     uint64_t now = SDL_GetTicksNS();
     if (now >= next_log) {
         if (next_log) {
-            LOG("[vk] indirect private records: %u blocks, %llu refreshes, %llu draws from them, %llu in place (first use), frame %llu\n",
-                ia_n, (unsigned long long)stat_ia_refresh, (unsigned long long)stat_ia_hits, (unsigned long long)stat_ia_place,
+            LOG("[vk] indirect private records: %u blocks, %llu refreshes (%llu left out), %llu draws from them, %llu in place (first use), frame %llu\n",
+                ia_n, (unsigned long long)stat_ia_refresh, (unsigned long long)stat_ia_skip, (unsigned long long)stat_ia_hits, (unsigned long long)stat_ia_place,
                 (unsigned long long)renderer_present_count());
             vmaInvalidateAllocation(g_vk.vma, ia_mem, (uint64_t)IA_CAP * 32, 64);
             volatile uint32_t *dg = ia_ptr + IA_CAP * 8;  // (the GPU's counts: approximate, the GPU may be adding)
@@ -11869,7 +11890,7 @@ static void ia_refresh(VkCommandBuffer cb) {
             memset(stat_ts_diff, 0, sizeof stat_ts_diff);
             stat_ts_n = stat_ts_miss = stat_lag_max = stat_lag_sum = stat_lag_n = 0;
         }
-        stat_ia_refresh = stat_ia_hits = stat_ia_place = 0;
+        stat_ia_refresh = stat_ia_skip = stat_ia_hits = stat_ia_place = 0;
         next_log = now + 10000000000ull;
     }
 }
@@ -11910,6 +11931,7 @@ static bool ia_claim(uint64_t pa) {
     }
     ia_ptr[IA_CAP * 6 + k * 2] = 1u << 22;
     ia_ptr[IA_CAP * 6 + k * 2 + 1] = (uint32_t)(icap ? icap : 1);
+    if (ia_caps[k] != (uint32_t)icap) ia_caps[k] = (uint32_t)icap, ia_new_caps = true;
     if (k >= ia_ready) { stat_ia_place++; return false; }
     g_ind_buf = ia_buf;
     g_ind_off = (VkDeviceSize)k * 20;

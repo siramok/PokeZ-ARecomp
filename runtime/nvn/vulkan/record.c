@@ -694,8 +694,9 @@ bool rec_present_recreate(void) { return atomic_exchange_explicit(&present_recre
 
 // ================================================================== barriers
 // LARECOMP_IMAGE_BARRIERS: 0 (default): every place that asks for a barrier gets one, for all memory. 2: only where the
-// commands need it, by a record of what they wrote and read since the last one (barrier_rules.h). 1 is kept for barriers
-// that name their images; not made yet, as 0.
+// commands need it, by a record of what they wrote and read since the last one (barrier_rules.h). 3: and no refresh of the
+// indirect draws' records with nothing new for them (exec.c ia_fresh). 1 is kept for barriers that name their images; not
+// made yet, as 0.
 //
 // The record is T's alone and covers the main command buffers, which follow each other on the queue; the upload buffers
 // keep all of their barriers. It is made here, under every command, not at the places that ask: a command that can't say what
@@ -709,14 +710,16 @@ bool rec_present_recreate(void) { return atomic_exchange_explicit(&present_recre
 // back in the ring (`held`) until a draw needs it, the pass has had BAR_DRAWS draws, something has to be published - it
 // stays, all three - or the pass ends: it goes. Without the recorder thread it always stays.
 #define BAR_DRAWS 4  // (the small passes, bloom and the like, have one: only they are worth looking at draw by draw)
-static bool bar_on;              // =2
+static bool bar_on;              // =2, =3
 static Bar bar;
 static VkCommandBuffer bar_cb;   // the main command buffer being recorded; NULL between two of them
 static bool bar_cb_work, bar_cb_first;  // it has a command that does something; a barrier came before all of those
 static bool bar_in_pass;
 static int bar_draws;            // draws of this pass still to look at
+static bool bar_hold_first;      // `held` would be the first thing in its command buffer
 static const VkImageView *draw_views;
 static int draw_nviews = REC_READS_UNSAID;
+static uint64_t bar_writes;      // commands that may have written a buffer, so far
 static uint64_t n_asked, n_global, n_idle, bar_frames;  // (since the last log line)
 
 static int bar_mode(void) {  // (any thread)
@@ -737,7 +740,7 @@ static struct { _Atomic uint64_t view, image; } views[VIEWS];
 static inline uint32_t view_slot(uint64_t v) { return (uint32_t)((v * 0x9E3779B97F4A7C15ull) >> 51); }
 void rec_view_made(VkImageView v, VkImage image) {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    if (bar_mode() != 2) return;
+    if (bar_mode() < 2) return;
     uint64_t key = (uint64_t)v;
     pthread_mutex_lock(&lock);
     uint32_t at = view_slot(key), to = at;
@@ -781,6 +784,7 @@ static void bar_now(void) {
 }
 static void bar_keep(void) {
     held = NULL;
+    bar_cb_first |= bar_hold_first;
     bar_recorded_before(&bar);
 }
 static void bar_drop(void) {
@@ -796,6 +800,7 @@ static void bar_all(void) {
     bar_did_write(&bar, &bar.any);
     bar_did_read(&bar, &bar.any);
     bar_cb_work = true;
+    bar_writes++;
 }
 static inline void bar_all_in(VkCommandBuffer cb) { if (bar_on && cb == bar_cb) bar_all(); }
 
@@ -805,6 +810,7 @@ static void bar_copy(BarItem *src, BarItem *dst) {
     if (src) bar_did_read(&bar, src);
     bar_did_write(&bar, dst);
     bar_cb_work = true;
+    if (dst == &bar.buf) bar_writes++;
 }
 #define BAR_COPY(src, dst) do { if (bar_on && cb == bar_cb) bar_copy(src, dst); } while (0)
 #define BAR_IMG(h) bar_image(&bar, (uint64_t)(h))
@@ -827,7 +833,7 @@ static void bar_pass_begin(const VkRenderingInfo *ri) {
         bool need = !known || on <= 0 || bar_read_needs(&bar, &bar.buf);
         for (int i = 0; i < n && !need; i++) need = bar_write_needs(&bar, to[i]);
         if (need) bar_now();
-        else global_barrier(bar_cb, true);
+        else bar_hold_first = !bar_cb_work, global_barrier(bar_cb, true);
     }
     for (int i = 0; i < n; i++) bar_did_write(&bar, to[i]);
     bar_did_read(&bar, &bar.buf);
@@ -843,7 +849,11 @@ static void bar_pass_end(void) {
 static void bar_draw(void) {
     int n = draw_nviews;
     draw_nviews = REC_READS_UNSAID;
-    if (n == REC_READS_UNSAID) { bar_all(); return; }
+    if (n == REC_READS_UNSAID || n == REC_COUNTS_READS) {
+        bar_all();
+        bar_writes -= n == REC_COUNTS_READS;
+        return;
+    }
     if (bar_draws <= 0) return;  // (its reads are in bar.any since the last draw that was looked at)
     for (int i = 0; i < n; i++) {
         if (!draw_views[i]) continue;
@@ -859,6 +869,7 @@ static void bar_draw(void) {
 }
 static inline void bar_draw_in(VkCommandBuffer cb) { if (bar_on && cb == bar_cb) bar_draw(); }
 
+bool rec_buffer_writes(uint64_t *n) { *n = bar_writes; return bar_on && bar_mode() >= 3; }
 bool rec_draws_watched(void) { return bar_draws > 0; }
 void rec_draw_reads(int n, const VkImageView *v) { draw_nviews = n; draw_views = v; }
 
@@ -867,9 +878,10 @@ void rec_main_begun(VkCommandBuffer cb, bool uploads) {
     if (!said) {
         said = true;
         int m = bar_mode();
-        bar_on = m == 2;
+        bar_on = m >= 2;
         bar_reset(&bar);
-        if (m) LOG("[vk] barriers: %s (LARECOMP_IMAGE_BARRIERS=%d)\n", m == 2 ? "only those the commands need" : "all of them: this value does nothing yet", m);
+        if (m) LOG("[vk] barriers: %s (LARECOMP_IMAGE_BARRIERS=%d)\n", m == 1 ? "all of them: this value does nothing yet"
+                   : m == 2 ? "only those the commands need" : "only those the commands need, and fewer refreshes of the indirect draws' records", m);
     }
     bar_cb = cb;
     bar_cb_work = bar_cb_first = false;

@@ -59,8 +59,10 @@ bool rec_main_covers_uploads(VkCommandBuffer cb);       // it starts with a barr
 void rec_view_made(VkImageView v, VkImage image);       // (any thread) every view that is created
 // What the next draw samples: n views (NULLs left out), which stay valid until that draw is called. Only for a draw that
 // writes nothing but the pass's attachments. A draw nobody said it for counts as writing and reading everything.
-enum { REC_READS_UNSAID = -1, REC_READS_ANY = -2 };  // (n: ANY: it may read any image)
+// (n: ANY: it may read any image. COUNTS_READS: as unsaid, but the only buffer it writes is its count of reads outside the heap)
+enum { REC_READS_UNSAID = -1, REC_READS_ANY = -2, REC_COUNTS_READS = -3 };
 void rec_draw_reads(int n, const VkImageView *v);
+bool rec_buffer_writes(uint64_t *n);  // (=3; else false) the commands of the main buffers that may have written a buffer, so far
 bool rec_draws_watched(void);  // false: the views are of no use for the next draw of this pass (n = 0 will do)
 
 // ---- waits (any thread)
