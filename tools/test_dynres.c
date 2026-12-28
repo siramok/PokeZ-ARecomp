@@ -179,7 +179,9 @@ static void check(int ok, const char *what) {
     if (!ok) { printf("FAIL: %s\n\n", what); g_fail = 1; }
 }
 
+#include "test_dynres_any.h"
 int main(int argc, char **argv) {
+    if (argc > 3 && !strcmp(argv[1], "any")) return any_run(argv[2], atoi(argv[3]));
     // (each case is its own process: the controller's state is static) argv[1]: the case's index
     static const Case cases[] = {
         // 4K window, bilinear: G 16.3 W 0.9 at 0.50 -> 30.6 fps (fifo halving)

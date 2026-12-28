@@ -1,0 +1,106 @@
+// Many PCs for tools/test_dynres.c, judged together: test_dynres.py runs `any <group> <number>` for each and counts.
+// random: any display, limit, vsync, GPU, CPU and upscaler, drawn from the number itself (the same PCs every time)
+// busy, busy-unknown: vsync and a clock that follows its load until the GPU is 70, 72 ... 98% busy, or times that hold; with a refresh
+//   rate the app knows, and without
+// then-cpu: the GPU is the limit for a minute, then the CPU: how soon the full size is back
+// no-timer: a GPU whose times can't be read
+typedef struct {
+    double hz, limit, a, b, up, cpu;       // ms of the GPU's work at 1.00: fixed, with the area, the upscaler's; ms of the CPU's
+    bool fifo, vrr, unknown, holds, no_timer, deck;
+    double util, drops, wob, from, noise;  // busy with a clock that follows; a clock that drops; the load's swing in 20 s; the first size
+    double a2, b2, cpu2;                   // (> 0: from 60 s on)
+    double secs, count_from;
+} Any;
+static unsigned any_rng;
+static double any_u(void) { any_rng = any_rng * 1664525u + 1013904223u; return (any_rng >> 8) / 16777216.0; }
+#define ANY_OF(...) ((const double[]){__VA_ARGS__}[(int)(any_u() * (sizeof((const double[]){__VA_ARGS__}) / sizeof(double)))])
+
+static bool any_pc(const char *group, int i, Any *p) {
+    *p = (Any){.hz = 60, .util = 0.88, .wob = 0.03, .from = 1, .noise = 0.02, .secs = 600, .count_from = 300};
+    if (!strcmp(group, "random")) {
+        if (i >= 1500) return false;
+        any_rng = 20261227u + 7919u * (unsigned)i;
+        for (int k = 0; k < 8; k++) any_u();
+        p->hz = ANY_OF(60, 60, 120, 144, 165, 240), p->limit = ANY_OF(0, 30, 45, 60, 60, 90, 120);
+        if (p->limit > p->hz) p->limit = 0;
+        const double T = 1000 / (p->limit > 0 ? p->limit : p->hz), all = T * (0.3 + 1.9 * any_u());
+        p->up = ANY_OF(0, 0.15, 0.25) * all, p->a = ANY_OF(0.1, 0.25, 0.4) * (all - p->up), p->b = all - p->up - p->a;
+        p->cpu = ANY_OF(0, 0, 0.7, 1.2, 1.6) * T;
+        p->fifo = ANY_OF(0, 1) > 0, p->vrr = ANY_OF(0, 1) > 0 && p->fifo;
+        const int mode = (int)ANY_OF(0, 1, 2);
+        p->holds = mode != 1, p->util = ANY_OF(0.88, 0.8, 0.72), p->drops = ANY_OF(0.15, 0.35) * (mode == 2);
+        p->wob = ANY_OF(0.03, 0.08), p->from = ANY_OF(1, 1, 0.4);
+        return true;
+    }
+    if (!strcmp(group, "busy") || !strcmp(group, "busy-unknown")) {
+        static const double hz[] = {60, 144, 120}, limit[] = {60, 0, 60}, ms[] = {1.05, 1.1, 1.2, 1.35, 1.5, 1.62, 1.65, 1.8};
+        if (i >= 3 * 8 * 16) return false;
+        const int d = i / 128, m = i / 16 % 8, u = i % 16;
+        const double T = 1000 / (limit[d] > 0 ? limit[d] : hz[d]);
+        p->hz = hz[d], p->limit = limit[d], p->a = 0.15 * ms[m] * T, p->b = 0.85 * ms[m] * T, p->fifo = true;
+        p->unknown = group[4] != 0, p->holds = u == 15, p->util = 0.7 + 0.02 * u;
+        if (p->holds) p->wob = 0.01, p->noise = 0.005;
+        return true;
+    }
+    if (!strcmp(group, "then-cpu")) {
+        if (i >= 5) return false;
+        p->hz = i == 0 ? 90 : i == 3 ? 60 : 144, p->limit = 60, p->a = 3, p->b = 25, p->a2 = 2, p->b2 = 10, p->cpu2 = 20;
+        p->deck = i == 0, p->fifo = i == 3, p->holds = i == 2 || i == 4, p->drops = i == 4 ? 0.35 : 0;
+        return true;
+    }
+    if (!strcmp(group, "no-timer")) {
+        if (i >= 4) return false;
+        *p = (Any){.hz = i == 1 ? 60 : 165, .limit = i == 0 ? 0 : 60, .a = i < 2 ? 1 : 2, .b = i < 2 ? 4 : 20, .cpu = i == 0 ? 10 : i == 1 ? 25 : 0,
+                   .fifo = i == 1, .no_timer = true, .util = 0.88, .wob = 0.03, .from = 1, .noise = 0.02, .secs = 900, .count_from = 60};
+        if (i == 3) p->a = 1, p->b = 7;
+        return true;
+    }
+    return false;
+}
+
+// Frames a second at a fixed size, at best
+static double any_fps(const Any *p, double f) {
+    const double R = 1000 / p->hz, g = (p->a + p->b * f * f) * (1 + 0.6 * p->wob) + p->up;
+    double q = fmax(g / 0.97, fmax(p->cpu, p->limit > 0 ? 1000 / p->limit : 0));
+    if (p->fifo) q = p->vrr ? fmax(R, q) : fmax(R, ceil(q / R - 0.02) * R);
+    return fmin(1000 / q, fmin(p->limit > 0 ? p->limit : 999, p->hz));
+}
+
+// Prints: size and frames a second on average, changes a minute, the last size, s until the full size was back (-1: never), the largest
+// size that is as fast as any, and its frames a second
+static int any_run(const char *group, int number) {
+    static char start[40];
+    Any p;
+    if (!any_pc(group, number, &p)) return 1;
+    if (p.from < 1) snprintf(start, sizeof start, "LARECOMP_DYN_START=%g", p.from), putenv(start);
+    double best = 0, ideal = 1.0 / 3;
+    for (int i = 3; i <= 10; i++) best = fmax(best, any_fps(&p, i == 3 ? 1.0 / 3 : i / 10.0));
+    for (int i = 3; i <= 10; i++) if (any_fps(&p, i == 3 ? 1.0 / 3 : i / 10.0) >= 0.985 * best) ideal = i == 3 ? 1.0 / 3 : i / 10.0;
+    g_deck = p.deck, g_rng = 7;
+    const double lines = p.deck ? 800 : 2160, R = 1000 / p.hz;
+    double now = 1, gpu = -1, size = 0, secs = 0, last = -1, back = -1;
+    int frames = 0, changes = 0;
+    while (now < p.secs) {
+        const bool second = p.b2 > 0 && now > 60;
+        const double a = second ? p.a2 : p.a, b = second ? p.b2 : p.b, cpu = second ? p.cpu2 : p.cpu;
+        g_out_frame_vsyncs = 60 / (p.limit > 0 && p.limit < p.hz ? p.limit : p.hz);
+        g_display_mhz = p.fifo && !p.unknown ? (uint32_t)(p.hz * 1000) : 0;
+        OutScale o;
+        output_scale(lines * 16 / 9, lines, false, now, p.no_timer ? -1 : gpu, p.no_timer || gpu < 0 ? -1 : 0, &o);
+        const double f = output_scale_dynamic_factor();
+        if (f != last) changes += last >= 0 && now > p.count_from, last = f;
+        if (second && back < 0 && f > 0.99) back = now - 60;
+        const double load = (1 + p.wob * sin(now * 6.2832 / 20)) * (1 - p.noise + 2 * p.noise * rnd()), g = (a + b * f * f) * load + p.up;
+        double q = fmax(fmax(g / 0.97, cpu * (0.97 + 0.06 * rnd())), p.limit > 0 ? 1000 / p.limit : 0);
+        if (p.fifo) q = p.vrr ? fmax(q, R) : fmax(R, ceil((now * 1000 + q) / R - 0.02) * R - now * 1000);
+        double slower = p.holds ? 1 : fmin(3, fmax(1, p.util * q / g));
+        if (p.drops > 0) slower = fmin(1 / (1 - p.drops), fmax(1, 0.9 * q / g));
+        gpu = g * slower;
+        if (now > p.count_from) size += f * q, secs += q, frames++;
+        now += q / 1000;
+    }
+    printf("%.3f %.2f %.2f %.2f %.0f %.2f %.2f | %g Hz, limit %g, GPU %.1f + %.1f + %.1f ms, CPU %.1f ms%s%s%s, %s\n", size / secs, frames * 1000 / secs,
+           changes / ((p.secs - p.count_from) / 60), last, back, ideal, best, p.hz, p.limit, p.a, p.b, p.up, p.cpu, p.fifo ? ", vsync" : "",
+           p.vrr ? " with VRR" : "", p.unknown ? " (rate not known)" : "", p.drops > 0 ? "clock drops" : p.holds ? "times hold" : "clock follows");
+    return 0;
+}

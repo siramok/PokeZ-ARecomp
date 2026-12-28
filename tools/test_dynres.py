@@ -1,5 +1,7 @@
 """Dynamic resolution's controller (runtime/nvn/output_scale.c) against a simulated GPU (tools/test_dynres.c): each
-case's factor path. -v: the controller's own [dynres] log lines (holds, looking for 60 again) too."""
+case's factor path, then many PCs judged together (tools/test_dynres_any.h). -v: the controller's own [dynres] log lines (holds,
+looking for 60 again) too, and every PC that is too slow, too small or restless."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shlex
@@ -8,6 +10,53 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+# Of each group: how many PCs may be too slow (under 93% of the best frame rate, with a smaller size left), restless (over 3
+# size changes a minute) or too small (over 0.17 under the largest size that is as fast). Measured: random 0, 1 and 48; both busy 0, 0 and 9
+ANY = {'random': (0, 4, 75), 'busy': (0, 0, 15), 'busy-unknown': (0, 0, 15)}
+
+
+def any_group(exe, env, group):
+    def one(i):
+        r = subprocess.run([str(exe), 'any', group, str(i)], capture_output=True, text=True, env=env)
+        return r.stdout.strip() if r.returncode == 0 else None
+    with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+        i, lines = 0, []
+        while True:
+            some = list(pool.map(one, range(i, i + 128)))
+            lines += [x for x in some if x]
+            if None in some:
+                return [([float(v) for v in x.split(' | ')[0].split()], x.split(' | ')[1]) for x in lines]
+            i += 128
+
+
+def any_pcs(exe, env):
+    """The groups of tools/test_dynres_any.h: the number of checks that failed, and of all."""
+    failed = total = 0
+
+    def check(ok, what):
+        nonlocal failed, total
+        total += 1
+        failed += not ok
+        print(f"{'ok' if ok else 'FAIL'}: {what}")
+
+    for group, most in ANY.items():
+        pcs = any_group(exe, env, group)
+        found = ([p for p in pcs if p[0][1] < 0.93 * p[0][6] and p[0][0] > 0.35], [p for p in pcs if p[0][2] > 3], [p for p in pcs if p[0][0] < p[0][5] - 0.17])
+        for name, bad, allowed in zip(('too slow', 'over 3 size changes a minute', 'too small'), found, most):
+            check(pcs and len(bad) <= allowed, f'{group}: {len(bad)} of {len(pcs)} PCs {name} (at most {allowed})')
+            if verbose:
+                for v, text in bad:
+                    print(f'    size {v[0]:.2f} (best {v[5]:.2f}), {v[1]:.0f} fps (best {v[6]:.0f}), {v[2]:.1f} a minute: {text}')
+        print(f'    size {sum(p[0][0] for p in pcs) / max(len(pcs), 1):.3f} on average')
+    # the GPU was the reason for late frames, now the CPU is: the full size again within two minutes, and it stays
+    for v, text in any_group(exe, env, 'then-cpu'):
+        check(0 <= v[4] <= 120 and v[0] > 0.95 and v[2] <= 2, f'then the CPU is the limit: full size after {v[4]:.0f} s, {v[2]:.1f} a minute ({text})')
+    # the GPU's times can't be read: no smaller than needed when the CPU is the limit, and on time when the GPU is
+    for (v, text), least, fps in zip(any_group(exe, env, 'no-timer'), (0.9, 0.9, 0.7, 0.99), (98, 29.5, 58, 59.5)):
+        check(v[0] >= least and v[1] >= fps and v[2] <= 3, f'no GPU timer: size {v[0]:.2f}, {v[1]:.0f} fps, {v[2]:.1f} a minute ({text})')
+    return failed, total
+
+
 verbose = '-v' in sys.argv
 with tempfile.TemporaryDirectory() as directory:
     exe = Path(directory) / ('dynres-test.exe' if os.name == 'nt' else 'dynres-test')
@@ -28,5 +77,9 @@ with tempfile.TemporaryDirectory() as directory:
                     print('   ', line)
             print()
         failed += r.returncode != 0
+    env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
+    more_failed, more = any_pcs(exe, env)
+    failed += more_failed
+    n += more
     print(f'{n - failed} of {n} dynamic resolution cases passed')
     sys.exit(1 if failed else 0)
