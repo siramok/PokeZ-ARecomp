@@ -7135,6 +7135,7 @@ static bool xm_batch_on(void) {
     return on;
 }
 static bool xm_keeps(const CmdRec *r) {
+    if (r->op >= CMD_S_TEX && r->op <= CMD_S_POLY) return true;  // (SRec: binds)
     switch (r->op) {
     case CMD_DRAW_ARRAYS: case CMD_DRAW_ELEMENTS: return xfb_on;
     case CMD_BARRIER: return !r->x[0];  // (a list's first record: cmdbuf.c)
@@ -16787,6 +16788,25 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
 static void rec_ahead(uint64_t p, int from, int to) {
     for (int o = from; o < to; o += 64) __builtin_prefetch((const uint8_t *)(uintptr_t)p + o);
 }
+// (a game may bind its stages from several programs) m: NVNshaderStageBits
+static void bind_program(NvnProgram *p, uint32_t m) {
+    if (!m) m = 0x3F;
+    if (ENV("LARECOMP_LOG_BINDPROG")) {
+        static int n;
+        if (n++ < 40) LOG("[bindprog] %p stages %#x (program has %#x)\n", (void *)p, m, p ? p->stage_mask : 0);
+    }
+    for (int i = 0; i < 6; i++) {
+        if (!(m >> i & 1)) continue;
+        if (p && (p->stage_mask >> i & 1)) {
+            st.comp.stages[i] = p->stages[i];
+            st.comp.stage_mask |= 1u << i;
+        } else {
+            memset(&st.comp.stages[i], 0, sizeof st.comp.stages[i]);
+            st.comp.stage_mask &= ~(1u << i);
+        }
+    }
+    st.program = st.comp.stage_mask ? &st.comp : NULL;
+}
 static void exec_list(uint64_t handle, int depth) {
     uint64_t p = handle;
     rec_ahead(p, 0, 512);
@@ -16812,26 +16832,37 @@ static void exec_list(uint64_t handle, int depth) {
             }
             break;
         }
-        case CMD_BIND_PROGRAM: {  // (program, NVNshaderStageBits): a game may bind its stages from several programs
+        case CMD_BIND_PROGRAM:  // (program, NVNshaderStageBits)
             vs_hist_add(r, depth);
-            NvnProgram *p = (NvnProgram *)(uintptr_t)r->x[0];
-            uint32_t m = (uint32_t)r->x[1] & 0x3F;
-            if (!m) m = 0x3F;
-            if (ENV("LARECOMP_LOG_BINDPROG")) {
-                static int n;
-                if (n++ < 40) LOG("[bindprog] %p stages %#x (program has %#x)\n", (void *)p, m, p ? p->stage_mask : 0);
-            }
-            for (int i = 0; i < 6; i++) {
-                if (!(m >> i & 1)) continue;
-                if (p && (p->stage_mask >> i & 1)) {
-                    st.comp.stages[i] = p->stages[i];
-                    st.comp.stage_mask |= 1u << i;
-                } else {
-                    memset(&st.comp.stages[i], 0, sizeof st.comp.stages[i]);
-                    st.comp.stage_mask &= ~(1u << i);
-                }
-            }
-            st.program = st.comp.stage_mask ? &st.comp : NULL;
+            bind_program((NvnProgram *)(uintptr_t)r->x[0], (uint32_t)r->x[1] & 0x3F);
+            break;
+        case CMD_S_TEX: {
+            const SRec *q = (const SRec *)r;
+            uint32_t g = q->a & 0xFF, f = q->a >> 8 & 0xFF, n = q->a >> 16;
+            for (uint32_t i = 0; i < n && f + i < 32; i++) memcpy(&st.tex[g][f + i], q->extra + i * 8, 8), tex_dirty[g] |= 1u << (f + i);
+            break;
+        }
+        case CMD_S_UBO: case CMD_S_SBO: {
+            const SRec *q = (const SRec *)r;
+            uint32_t g = q->a & 0xFF, f = q->a >> 8 & 0xFF, n = q->a >> 16, most = r->op == CMD_S_UBO ? 18 : 16;
+            for (uint32_t i = 0; i < n && f + i < most; i++) memcpy(r->op == CMD_S_UBO ? &st.ubuf[g][f + i] : &st.sbuf[g][f + i], q->extra + i * 16, 16);
+            break;
+        }
+        case CMD_S_VB: {
+            const SRec *q = (const SRec *)r;
+            uint32_t f = q->a >> 8 & 0xFF, n = q->a >> 16;
+            for (uint32_t i = 0; i < n && f + i < 16; i++) memcpy(&st.vbuf[f + i], q->extra + i * 16, 16);
+            break;
+        }
+        case CMD_S_BLEND: { const uint8_t *b = ((const SRec *)r)->extra; memcpy(st.blend[b[0] & 7], b, 8); break; }
+        case CMD_S_MASK: memcpy(&st.channel_mask, ((const SRec *)r)->extra, 4); break;
+        case CMD_S_COLOR: memcpy(st.color_state, ((const SRec *)r)->extra, 4); break;
+        case CMD_S_DS: memcpy(st.ds, ((const SRec *)r)->extra, 8); break;
+        case CMD_S_POLY: memcpy(st.poly, ((const SRec *)r)->extra, 4); break;
+        case CMD_S_PROG: {
+            NvnProgram *pp;
+            memcpy(&pp, ((const SRec *)r)->extra, 8);
+            bind_program(pp, ((const SRec *)r)->b & 0x3F);
             break;
         }
         case CMD_BIND_BLEND: { uint8_t *b = x; memcpy(st.blend[b[0] & 7], b, 8); break; }

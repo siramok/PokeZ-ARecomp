@@ -134,6 +134,9 @@ typedef struct {
 // of the first in x[5] and LIST_MARKS(its own address) in x[6], each of them the next one's in x[6] (none of these
 // calls has that many arguments). A submission looks for exactly those (rqueue.c prescan), and used to read every
 // record of every list for them.
+// (LARECOMP_SHORT_REC=1, a test) A short record for the binds a frame has most of: 16 bytes and its data in the place of 80.
+// a: stage | first << 8 | count << 16
+typedef struct { uint32_t op, size, a, b; uint8_t extra[]; } SRec;
 #define LIST_MARKS(handle) ((handle) ^ 0x6d61726b73ull << 16)
 // A layout's draw (runtime/hle/layouts.c) holds this in f[2], with the side its piece of the HUD goes with: + 1 across, in bits
 // 0 and 1, and + 1 up / down, in bits 2 and 3. (LARECOMP_IB_CHECK=1 writes its own number there: that log line only)
@@ -163,6 +166,7 @@ enum {
     CMD_MULTI_DRAW_ARRAYS_INDIRECT_COUNT, CMD_MULTI_DRAW_ELEMENTS_INDIRECT_COUNT,
     CMD_BEGIN_XFB, CMD_END_XFB, CMD_BIND_XFB_BUFFER, CMD_BIND_XFB_BUFFERS, CMD_SET_RASTERIZER_DISCARD, CMD_DRAW_XFB,
     CMD_SET_DEPTH_CLAMP, CMD_SET_RENDER_ENABLE_CONDITIONAL,
+    CMD_S_TEX, CMD_S_UBO, CMD_S_SBO, CMD_S_VB, CMD_S_PROG, CMD_S_BLEND, CMD_S_MASK, CMD_S_COLOR, CMD_S_DS, CMD_S_POLY,  // (SRec)
     CMD_COUNT
 };
 

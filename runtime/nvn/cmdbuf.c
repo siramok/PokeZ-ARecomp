@@ -108,8 +108,7 @@ _Thread_local CmdRec *g_rec_first, *g_rec_last;
 
 // Reserve a record. May call back into the guest for more memory, so callers snapshot their
 // arguments first.
-static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
-    uint32_t size = (uint32_t)((sizeof(CmdRec) + extra + 7) & ~7u);
+static CmdRec *rec_n(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t size) {
     for (int tries = 0; !cb->mem || cb->used + size + JUMP_RESERVE > cb->size; tries++) {
         if (!cb->callback || tries == 2) {
             if (!cb->mem) FATAL("nvn: out of command memory (need %u)\n", size);
@@ -125,7 +124,9 @@ static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
         guest_call(c, cb->callback);
         memcpy(c->x, saved, sizeof saved);
     }
-    CmdRec *r = raw_rec(cb->mem + cb->used, op, size);
+    CmdRec *r = (CmdRec *)(uintptr_t)(cb->mem + cb->used);
+    if (size >= sizeof(CmdRec)) r = raw_rec(cb->mem + cb->used, op, size);
+    else r->op = op, r->size = size;  // (SRec)
     cb->used += size;
     if (g_rec_note) {
         if (!g_rec_first) g_rec_first = r;
@@ -133,6 +134,20 @@ static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
     }
     return r;
 }
+static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) { return rec_n(c, cb, op, (uint32_t)((sizeof(CmdRec) + extra + 7) & ~7u)); }
+// (nvn.h SRec) a short record with len bytes from p (the guest's memory: read after the callback, as record_copy)
+static void srec(Cpu *c, uint32_t op, uint32_t stage, uint32_t first, uint32_t n, uint32_t b, const void *p, uint32_t len) {
+    SRec *r = (SRec *)rec_n(c, cb_of(c->x[0]), op, (uint32_t)((sizeof(SRec) + len + 7) & ~7u));
+    r->a = stage | first << 8 | n << 16, r->b = b;
+    if (p) memcpy(r->extra, p, len);
+}
+static bool short_rec(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = ENV("LARECOMP_SHORT_REC"); on = e && atoi(e); LOG("[nvn] command records: %s\n", on ? "short binds" : "all whole"); }
+    return on;
+}
+#define SHORT (short_rec() && !g_rec_note)  // (runtime/hle/layouts.c reads the whole ones)
+#define PTR(v) ((const void *)(uintptr_t)(v))
 
 NVN(nvnCommandBufferBeginRecording) {
     NvnCmdBuf *cb = cb_of(A(0));
@@ -200,45 +215,50 @@ static CmdRec *record_copy(Cpu *c, uint32_t op, int arg, uint32_t len) {
 
 // ---- state binding
 NVN(nvnCommandBufferBindProgram) {
+    if (SHORT) { uint64_t p = A(1) ? (uint64_t)(uintptr_t)HOST(NvnProgram, A(1)) : 0; srec(c, CMD_S_PROG, 0, 0, 0, (uint32_t)A(2), &p, 8); return; }
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_PROGRAM, 0, &s);
     r->x[0] = s.x[1] ? (uint64_t)(uintptr_t)HOST(NvnProgram, s.x[1]) : 0;  // host program (NULL unbinds: draws skip)
 }
-NVN(nvnCommandBufferBindBlendState) { record_copy(c, CMD_BIND_BLEND, 1, 8); }
-NVN(nvnCommandBufferBindChannelMaskState) { record_copy(c, CMD_BIND_CHANNEL_MASK, 1, 4); }
-NVN(nvnCommandBufferBindColorState) { record_copy(c, CMD_BIND_COLOR, 1, 4); }
-NVN(nvnCommandBufferBindDepthStencilState) { record_copy(c, CMD_BIND_DEPTH_STENCIL, 1, 8); }
+NVN(nvnCommandBufferBindBlendState) { if (SHORT) { srec(c, CMD_S_BLEND, 0, 0, 0, 0, PTR(A(1)), 8); return; } record_copy(c, CMD_BIND_BLEND, 1, 8); }
+NVN(nvnCommandBufferBindChannelMaskState) { if (SHORT) { srec(c, CMD_S_MASK, 0, 0, 0, 0, PTR(A(1)), 4); return; } record_copy(c, CMD_BIND_CHANNEL_MASK, 1, 4); }
+NVN(nvnCommandBufferBindColorState) { if (SHORT) { srec(c, CMD_S_COLOR, 0, 0, 0, 0, PTR(A(1)), 4); return; } record_copy(c, CMD_BIND_COLOR, 1, 4); }
+NVN(nvnCommandBufferBindDepthStencilState) { if (SHORT) { srec(c, CMD_S_DS, 0, 0, 0, 0, PTR(A(1)), 8); return; } record_copy(c, CMD_BIND_DEPTH_STENCIL, 1, 8); }
 NVN(nvnCommandBufferBindMultisampleState) { record_copy(c, CMD_BIND_MULTISAMPLE, 1, 0x18); }
-NVN(nvnCommandBufferBindPolygonState) { record_copy(c, CMD_BIND_POLYGON, 1, 4); }
+NVN(nvnCommandBufferBindPolygonState) { if (SHORT) { srec(c, CMD_S_POLY, 0, 0, 0, 0, PTR(A(1)), 4); return; } record_copy(c, CMD_BIND_POLYGON, 1, 4); }
 NVN(nvnCommandBufferBindVertexAttribState) { record_copy(c, CMD_BIND_VERTEX_ATTRIB, 2, (uint32_t)A(1) * 4); }
 NVN(nvnCommandBufferBindVertexStreamState) { record_copy(c, CMD_BIND_VERTEX_STREAM, 2, (uint32_t)A(1) * 8); }
 
 // (cmd, first, count, const NVNbufferRange*) and the single-binding forms
-NVN(nvnCommandBufferBindVertexBuffers) { record_copy(c, CMD_BIND_VERTEX_BUFFERS, 3, (uint32_t)A(2) * 16); }
+NVN(nvnCommandBufferBindVertexBuffers) { if (SHORT && A(1) < 16 && A(2) < 17) { srec(c, CMD_S_VB, 0, (uint32_t)A(1), (uint32_t)A(2), 0, PTR(A(3)), (uint32_t)A(2) * 16); return; } record_copy(c, CMD_BIND_VERTEX_BUFFERS, 3, (uint32_t)A(2) * 16); }
 NVN(nvnCommandBufferBindVertexBuffer) {
+    if (SHORT && A(1) < 16) { uint64_t v[2] = {A(2), A(3)}; srec(c, CMD_S_VB, 0, (uint32_t)A(1), 1, 0, v, 16); return; }
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_VERTEX_BUFFERS, 16, &s);
     r->x[0] = s.x[1]; r->x[1] = 1;
     memcpy(r->extra, &s.x[2], 16);
 }
 // (cmd, stage, first, count, const NVNbufferRange*)
-NVN(nvnCommandBufferBindUniformBuffers) { record_copy(c, CMD_BIND_UNIFORM_BUFFERS, 4, (uint32_t)A(3) * 16); }
+NVN(nvnCommandBufferBindUniformBuffers) { if (SHORT && A(1) < 6 && A(2) < 32 && A(3) < 33) { srec(c, CMD_S_UBO, (uint32_t)A(1), (uint32_t)A(2), (uint32_t)A(3), 0, PTR(A(4)), (uint32_t)A(3) * 16); return; } record_copy(c, CMD_BIND_UNIFORM_BUFFERS, 4, (uint32_t)A(3) * 16); }
 NVN(nvnCommandBufferBindUniformBuffer) {
+    if (SHORT && A(1) < 6 && A(2) < 32) { uint64_t v[2] = {A(3), A(4)}; srec(c, CMD_S_UBO, (uint32_t)A(1), (uint32_t)A(2), 1, 0, v, 16); return; }
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_UNIFORM_BUFFERS, 16, &s);
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
     memcpy(r->extra, &s.x[3], 16);
 }
-NVN(nvnCommandBufferBindStorageBuffers) { record_copy(c, CMD_BIND_STORAGE_BUFFERS, 4, (uint32_t)A(3) * 16); }
+NVN(nvnCommandBufferBindStorageBuffers) { if (SHORT && A(1) < 6 && A(2) < 32 && A(3) < 33) { srec(c, CMD_S_SBO, (uint32_t)A(1), (uint32_t)A(2), (uint32_t)A(3), 0, PTR(A(4)), (uint32_t)A(3) * 16); return; } record_copy(c, CMD_BIND_STORAGE_BUFFERS, 4, (uint32_t)A(3) * 16); }
 NVN(nvnCommandBufferBindStorageBuffer) {
+    if (SHORT && A(1) < 6 && A(2) < 32) { uint64_t v[2] = {A(3), A(4)}; srec(c, CMD_S_SBO, (uint32_t)A(1), (uint32_t)A(2), 1, 0, v, 16); return; }
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_STORAGE_BUFFERS, 16, &s);
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
     memcpy(r->extra, &s.x[3], 16);
 }
 // (cmd, stage, first, count, const handle*)
-NVN(nvnCommandBufferBindTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8); }
+NVN(nvnCommandBufferBindTextures) { if (SHORT && A(1) < 6 && A(2) < 64 && A(3) < 65) { srec(c, CMD_S_TEX, (uint32_t)A(1), (uint32_t)A(2), (uint32_t)A(3), 0, PTR(A(4)), (uint32_t)A(3) * 8); return; } record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8); }
 NVN(nvnCommandBufferBindTexture) {
+    if (SHORT && A(1) < 6 && A(2) < 64) { uint64_t v = A(3); srec(c, CMD_S_TEX, (uint32_t)A(1), (uint32_t)A(2), 1, 0, &v, 8); return; }
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_TEXTURES, 8, &s);
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
@@ -567,8 +587,8 @@ NVN(nvnCommandBufferCopyCommands) {
             if (src->op == CMD_END) break;
             if (src->op == CMD_JUMP) { p = src->x[0]; continue; }
             uint32_t size = src->size;
-            if (size < sizeof(CmdRec)) break;  // (not a record: the list is gone)
-            CmdRec *dst = rec(c, cb, src->op, size - (uint32_t)sizeof(CmdRec));
+            if (size < sizeof(SRec)) break;  // (not a record: the list is gone)
+            CmdRec *dst = rec_n(c, cb, src->op, size);
             memcpy(dst, src, size);
             dst->size = size;
             if (src->op == CMD_FENCE_SYNC || src->op == CMD_CALL) mark(cb, dst);
