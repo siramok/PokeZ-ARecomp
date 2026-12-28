@@ -50,6 +50,19 @@ void rec_UpdateDescriptorSets(uint32_t n, const VkWriteDescriptorSet *w);
 void rec_CmdBeginLabel(VkCommandBuffer cb, const char *name);
 void rec_CmdEndLabel(VkCommandBuffer cb);
 
+// ---- barriers (record.c: LARECOMP_IMAGE_BARRIERS)
+// A place that wants what was recorded so far done before what comes: a barrier for all memory. if_needed: with =2 it is
+// recorded later, just before the first command that needs it, or not at all; nothing but the rec_* commands may count on it.
+void rec_barrier(VkCommandBuffer cb, bool if_needed);
+void rec_main_begun(VkCommandBuffer cb, bool uploads);  // a main command buffer began; uploads: its submission's upload buffer has too
+bool rec_main_covers_uploads(VkCommandBuffer cb);       // it starts with a barrier: the upload buffer needs none at its end
+void rec_view_made(VkImageView v, VkImage image);       // (any thread) every view that is created
+// What the next draw samples: n views (NULLs left out), which stay valid until that draw is called. Only for a draw that
+// writes nothing but the pass's attachments. A draw nobody said it for counts as writing and reading everything.
+enum { REC_READS_UNSAID = -1, REC_READS_ANY = -2 };  // (n: ANY: it may read any image)
+void rec_draw_reads(int n, const VkImageView *v);
+bool rec_draws_watched(void);  // false: the views are of no use for the next draw of this pass (n = 0 will do)
+
 // ---- waits (any thread)
 uint64_t rec_submitted(void);          // the latest submission handed to the driver (the timeline value it signals)
 void rec_wait_submitted(uint64_t seq); // until the driver has submission seq (seq must have been passed to rec_QueueSubmit2)

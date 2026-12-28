@@ -515,6 +515,7 @@ VkCommandBuffer vk_cmd(void) {
     Sub *s = sub();
     if (!s->main_begun) {
         begin_cb(&s->main, &s->main_begun);
+        rec_main_begun(s->main, s->upload_begun);
         ss_forget();  // (a new command buffer starts with no state)
         if (vk_counter_mode() == 2) {  // this slot's timing counter queries (reset outside any render pass)
             CounterQ *q = &cq[cur_sub];
@@ -561,13 +562,10 @@ VkCommandBuffer vk_upload_cmd(void) {
     return s->upload;
 }
 
-void vk_full_barrier(VkCommandBuffer cb) {
-    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                           .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                           .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
-    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
-    rec_CmdPipelineBarrier2(cb, &di);
-}
+void vk_full_barrier(VkCommandBuffer cb) { rec_barrier(cb, false); }
+// ... before a pass, copy or blit of images: record.c can leave it out where they touch nothing written or read since the
+// last one (LARECOMP_IMAGE_BARRIERS=2)
+void vk_barrier_if_needed(VkCommandBuffer cb) { rec_barrier(cb, true); }
 
 static void ring_retire(void);
 void vc_flush(void);
@@ -820,7 +818,8 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     gmir_upload();  // (... and the CPU's, into it: first in the submission, before vc_flush's copies read it)
     vc_flush();
     if (s->upload_begun) {
-        vk_full_barrier(s->upload);  // uploads complete before anything in the main buffer reads them
+        // uploads complete before anything in the main buffer reads them
+        if (!s->main_begun || !rec_main_covers_uploads(s->main)) vk_full_barrier(s->upload);
         lb_end(1);
         rec_EndCommandBuffer(s->upload);
         cbs[n++] = (VkCommandBufferSubmitInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->upload};
@@ -2075,7 +2074,7 @@ static void begin_pass(void) {
     }
     st.rt_dirty = false;
     VkCommandBuffer cb = vk_cmd();
-    vk_full_barrier(cb);  // passes, copies and dispatches see each other's results
+    vk_barrier_if_needed(cb);  // passes, copies and dispatches see each other's results
     {
         NvnTexture *t0n = st.rt.ncolor ? st.rt.color[0] : NULL;
         dl_note("pass %d color %ux%u fmt %#x depth %p", st.rt.ncolor, t0n ? t0n->width : 0, t0n ? t0n->height : 0, t0n ? t0n->format : 0,
@@ -2493,6 +2492,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     pc[4] = dval;
     rec_CmdPushConstants(cb, pc_layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
     fullscreen_vertex_bind(cb);
+    rec_draw_reads(0, NULL);
     rec_CmdDraw(cb, 3, 1, 0, 0);
 }
 
@@ -3895,7 +3895,7 @@ static void alias_copy(CopyAlias *a, VkImageAspectFlags aspects, const char *why
     vk_end_pass();
     st.rt_dirty = true;
     VkCommandBuffer cb = vk_cmd();
-    vk_full_barrier(cb);
+    vk_barrier_if_needed(cb);
     gp_mark(cb, "copy texture (deferred, %s%s) %ux%u", why, aspects == d->aspect ? "" : ", stencil only", a->dst->width, a->dst->height);
     VkImageCopy c = {.srcSubresource = {aspects, 0, 0, 1}, .dstSubresource = {aspects, 0, 0, 1}, .extent = {d->width, d->height, 1}};
     rec_CmdCopyImage(cb, s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
@@ -4457,7 +4457,7 @@ static void resolve_feedback(Prog *pr) {
             vk_end_pass();
             TexBackend *dst = snapshot_image(t, src);
             VkCommandBuffer cb = vk_cmd();
-            vk_full_barrier(cb);
+            vk_barrier_if_needed(cb);
             // The area copied: only as far as the game has drawn into it (LARECOMP_SNAP_REGION=0: the whole texture).
             // Pokémon Z-A in handheld mode draws 1280x720 into targets made 1920x1080 (its docked size): a depth +
             // stencil snapshot of the whole target took 7 ms of a 16 ms frame on the Steam Deck (RADV, [gpuprof]).
@@ -8017,6 +8017,10 @@ static VkImageView lit_view[LIT_TEX];
 static float lit_row[LIT_TEX][4];
 static float soft_row[4];  // (the sun shadow mask's twin: its row, after the game's textures' - soft_glsl)
 
+// (LARECOMP_IMAGE_BARRIERS=2) the views draw_'s sets take, for rec_draw_reads: -1 while nobody wants them
+static VkImageView set_views[128];
+static int nset_views = -1;
+
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
                                  uint32_t *dyn, uint32_t *ndyn) {
@@ -8071,6 +8075,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 tex_wh[sg][ti][0] = wh[0]; tex_wh[sg][ti][1] = wh[1];
                 tex_fr[sg][ti][0] = fr[0]; tex_fr[sg][ti][1] = fr[1];
             }
+            if (nset_views >= 0 && nset_views < 128) set_views[nset_views++] = ii[n].imageView;
             w[n].pImageInfo = &ii[n];
         } else if (is_ubo(b->type) && b->binding < 17) {
             bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
@@ -10398,6 +10403,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (water_is_surface(pr)) water_before(pr), caustics_before(pr, r, indexed);  // (the depth and the lit image before the water: water_apply)
     if (xfb_on && xm_draw) xm_follow(pr->vi, indexed ? r->x[3] : 0, r->x[2] * 4);
     begin_pass();
+    nset_views = rec_draws_watched() ? 0 : -1;
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
     VkCommandBuffer cb = vk_cmd();
 
@@ -11137,6 +11143,11 @@ static void draw_(CmdRec *r, bool indexed) {
         snprintf(b, sizeof b, "draw vs %016llx fs %016llx", (unsigned long long)pr->hash[0], (unsigned long long)pr->hash[1]);
         rec_CmdBeginLabel(cb, b);
     }
+    // What it samples, for the barriers. Not for a shader that writes more than its targets: images, guest memory (transform
+    // feedback too), or the count of reads outside the heap's import, which any that reads guest memory keeps
+    const bool only_targets = !nstore && !xfb_on && !pr->vi->uses_gmem && !pr->fi->uses_gmem && !pr->vi->uses_gmem_store && !pr->fi->uses_gmem_store;
+    const int nreads = !only_targets ? REC_READS_UNSAID : nset_views < 0 || nset_views == 128 ? REC_READS_ANY : nset_views;
+    nset_views = -1;
     for (int ri = 0; ri < nruns; ri++) {
         if (nruns > 1 || run_gold[0]) {  // this run's tint: a fragment set of its own
             float rtint[RECOLOUR_TINT_FLOATS] = {0};
@@ -11152,6 +11163,7 @@ static void draw_(CmdRec *r, bool indexed) {
             rec_CmdSetScissor(cb, 0, 1, &none);
             ss.known &= ~SS_SC;
         }
+        rec_draw_reads(nreads, set_views);
         if (g_ind_gpu && ind_ok && nruns == 1) {  // (indirect: instance count etc. written by the GPU - culling)
             rec_CmdDrawIndirect(cb, g_ind_buf ? g_ind_buf : gmem_buf, g_ind_off, 1, g_ind_stride, indexed);
         } else if (!use_index) rec_CmdDraw(cb, count, run_n[ri], first, base_inst + run_at[ri]);
@@ -12435,7 +12447,7 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
     if (ph) sh = dh = ph;
     if (naliases) s = alias_read(st_)->backend;
     VkCommandBuffer cb = vk_cmd();
-    vk_full_barrier(cb);
+    vk_barrier_if_needed(cb);
     VkImageAspectFlags sa = s->aspect, da = d->aspect;
     if (s->samples > 1 && d->samples == 1 && sw == dw && sh == dh && s->format == d->format && !(sa & VK_IMAGE_ASPECT_DEPTH_BIT)) {
         VkImageResolve rv = {.srcSubresource = {sa, slv, sly, 1}, .srcOffset = {sx0, sy0, 0}, .dstSubresource = {da, dlv, dly, 1},
@@ -13457,7 +13469,7 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     // (before the rendering begins: created inside it, the NVIDIA driver crashed)
     VkPipeline pipe = post_pipeline_kind(fs, kind, sten ? sten->format : VK_FORMAT_UNDEFINED,
                                          dst->format == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_UNDEFINED : dst->format);
-    vk_full_barrier(cb);
+    vk_barrier_if_needed(cb);
     if (GP_ON) gp_mark(cb, "post %s %ux%u of %ux%u", fs, aw, ah, dst->width, dst->height);
     VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(dst),
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
@@ -13496,6 +13508,7 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     if (post_pc_big) rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128, post_pc_big);
     else rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
     fullscreen_vertex_bind(cb);
+    rec_draw_reads(n, srcs);
     rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
 }
@@ -15104,12 +15117,12 @@ static void water_before(Prog *pr) {
     bool after = water_reflect_on() || (water_extras() & ~2);  // (caustics alone: nothing to do once the water is drawn)
     if (!after && !(caustics_sun() > 0)) return;  // (... and at night nothing before it either)
     vk_end_pass();
-    vk_full_barrier(vk_cmd());
+    vk_barrier_if_needed(vk_cmd());
     uint32_t w, h;
     gtao_content(cb, &w, &h);
     if (GP_ON) gp_mark(vk_cmd(), "copies before the water %ux%u", w, h);
     if (!water_copy(&water.dsnap, db, VK_IMAGE_ASPECT_DEPTH_BIT, w, h) || (after && !water_copy(&water.csnap, cb, VK_IMAGE_ASPECT_COLOR_BIT, w, h))) return;
-    vk_full_barrier(vk_cmd());
+    vk_barrier_if_needed(vk_cmd());
     water.snap = frame + 1;
     water.pending = after, water.target = gtao.target, water.depth = st.rt.depth;
 }

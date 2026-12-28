@@ -93,6 +93,8 @@ jobs:
         run: DEPS="$HOME/sdl3" python3 tools/test_resolution.py
       - name: V-Sync present modes
         run: python3 tools/test_present.py
+      - name: Which barriers are needed
+        run: python3 tools/test_barrier_rules.py
       - name: Game-files delete guard (links, outside the data folder)
         run: DEPS="$HOME/sdl3" python3 tools/test_delete_guard.py
       - name: Data folder move (cut off at every step)

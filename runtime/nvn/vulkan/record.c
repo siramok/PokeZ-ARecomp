@@ -42,6 +42,7 @@
 //   pipeline objects    (WAIT_PIPES) R reads Pipe.state / .pipe through the resolver: _Atomic state, the handle
 //                       written by the build worker before the state's release store
 #include "record.h"
+#include "barrier_rules.h"
 #include "vk_reflex.h"
 #include "vrr.h"
 
@@ -75,6 +76,7 @@ static uint64_t presents_queued;  // (T)
 static int on = -1;               // 1: the thread records, 0: calls at once, -1: not started
 static pthread_t rec_thread;
 static bool prof;
+static void bar_frame(void);
 static RecStats st_t;             // T's counters
 static _Atomic uint64_t r_busy_ns, r_wakeups, r_submit_ns, r_set_allocs, r_set_calls, r_pipe_waits, r_pipe_wait_ns, r_dropped;
 static _Atomic uint64_t r_sets_fresh, r_pool_resets, r_pool_reset_ns;  // (R, or T without the recorder) pools: sets new, resets
@@ -102,16 +104,28 @@ static void timed_wait(pthread_cond_t *cv, uint64_t ns) {  // (mu held)
     pthread_cond_timedwait(cv, &mu, &ts);
 }
 
-// T: what it wrote so far is the recorder's to run
-static void publish(void) {
-    if (published == wpos) return;
-    published = wpos;
-    atomic_store_explicit(&head, wpos, memory_order_seq_cst);
+// (LARECOMP_IMAGE_BARRIERS=2, below) the barrier packet before a pass, while the pass's first draws show whether it is
+// needed: nothing from it on is published until then, so T can still take it out
+static PktHdr *held;
+static uint64_t held_at;
+static void bar_keep(void);
+static VkCommandBuffer bar_cb;
+
+static void publish_to(uint64_t end) {
+    if (published == end) return;
+    published = end;
+    atomic_store_explicit(&head, end, memory_order_seq_cst);
     if (atomic_load_explicit(&asleep, memory_order_seq_cst)) {
         pthread_mutex_lock(&mu);
         pthread_cond_signal(&cv_work);
         pthread_mutex_unlock(&mu);
     }
+}
+
+// T: what it wrote so far is the recorder's to run
+static void publish(void) {
+    if (held) bar_keep();  // (it can't wait for the rest of the pass)
+    publish_to(wpos);
 }
 
 // T: room for `need` bytes at wpos (the recorder frees room as it records; a full ring means it is behind by its
@@ -154,7 +168,7 @@ static void *push(PktFn fn, size_t args, size_t extra) {
     return h + 1;
 }
 static void commit(void) {
-    if (wpos - published >= PUBLISH_EVERY) publish();
+    if (wpos - published >= PUBLISH_EVERY) publish_to(held ? held_at : wpos);
 }
 // (the arrays of a packet: after its arguments, 16-aligned)
 #define AL16(n) (((n) + 15) & ~(size_t)15)
@@ -286,7 +300,9 @@ static void drain_to(uint64_t upto, uint64_t *n, uint64_t *ns) {
                           (unsigned long long)((upto - at) / 1024));
     }
 }
+static void bar_all(void);
 void rec_drain(void) {
+    bar_all();  // (the caller may record into the command buffer itself now)
     if (on <= 0) return;
     publish();
     drain_to(wpos, &st_t.drains, &st_t.drain_ns);
@@ -552,6 +568,7 @@ void rec_BeginCommandBuffer(VkCommandBuffer cb) {
 }
 static void end_cb_run(const void *p) { VK_CHECK(vkEndCommandBuffer(*(const VkCommandBuffer *)p)); }
 void rec_EndCommandBuffer(VkCommandBuffer cb) {
+    if (cb == bar_cb) bar_cb = VK_NULL_HANDLE;
     if (on <= 0) { end_cb_run(&cb); return; }
     ENQ_T0();
     *(VkCommandBuffer *)push(end_cb_run, sizeof cb, 0) = cb;
@@ -661,6 +678,7 @@ static void present_run(const void *p) {
 void rec_QueuePresentKHR(const FgPresent *p) {
     FgPresent a = *p;
     presents_queued++;
+    bar_frame();
     if (on <= 0) {  // (the wait is this thread's: idle for the pacer, as before)
         uint64_t t0 = NOW();
         present_run(&a);
@@ -674,6 +692,220 @@ void rec_QueuePresentKHR(const FgPresent *p) {
 }
 bool rec_present_recreate(void) { return atomic_exchange_explicit(&present_recreate, 0, memory_order_acq_rel) != 0; }
 
+// ================================================================== barriers
+// LARECOMP_IMAGE_BARRIERS: 0 (default): every place that asks for a barrier gets one, for all memory. 2: only where the
+// commands need it, by a record of what they wrote and read since the last one (barrier_rules.h). 1 is kept for barriers
+// that name their images; not made yet, as 0.
+//
+// The record is T's alone and covers the main command buffers, which follow each other on the queue; the upload buffers
+// keep all of their barriers. It is made here, under every command, not at the places that ask: a command that can't say what
+// it touches counts as one that writes and reads everything, and what isn't known costs a barrier, never leaves one out.
+//   copies, blits, clears   say it themselves: the handles
+//   passes                  their attachments' views (bar_view: view -> image)
+//   draws                   the views they were given (rec_draw_reads); without that, everything
+//   dispatches, secondary command buffers, barriers of the caller's own, whatever follows a rec_drain, a present: everything
+//   buffers                 all of them count as one, guest memory too; every pass reads them
+// What a pass reads is known only once its draws come, and a barrier can't be recorded inside one. So its barrier is held
+// back in the ring (`held`) until a draw needs it, the pass has had BAR_DRAWS draws, something has to be published - it
+// stays, all three - or the pass ends: it goes. Without the recorder thread it always stays.
+#define BAR_DRAWS 4  // (the small passes, bloom and the like, have one: only they are worth looking at draw by draw)
+static bool bar_on;              // =2
+static Bar bar;
+static VkCommandBuffer bar_cb;   // the main command buffer being recorded; NULL between two of them
+static bool bar_cb_work, bar_cb_first;  // it has a command that does something; a barrier came before all of those
+static bool bar_in_pass;
+static int bar_draws;            // draws of this pass still to look at
+static const VkImageView *draw_views;
+static int draw_nviews = REC_READS_UNSAID;
+static uint64_t n_asked, n_global, n_idle, bar_frames;  // (since the last log line)
+
+static int bar_mode(void) {  // (any thread)
+    static _Atomic int mode = -1;
+    int m = atomic_load_explicit(&mode, memory_order_relaxed);
+    if (m < 0) {
+        const char *e = getenv("LARECOMP_IMAGE_BARRIERS");
+        m = e ? atoi(e) : 0;
+        atomic_store_explicit(&mode, m, memory_order_relaxed);
+    }
+    return m;
+}
+
+// view -> image, for every view there is (compat_rp.c vkc_CreateImageView): one that was pushed out isn't found, and
+// counts as unknown. Written by the thread that made the view, before it gives T the handle.
+#define VIEWS 8192  // (a power of two)
+static struct { _Atomic uint64_t view, image; } views[VIEWS];
+static inline uint32_t view_slot(uint64_t v) { return (uint32_t)((v * 0x9E3779B97F4A7C15ull) >> 51); }
+void rec_view_made(VkImageView v, VkImage image) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    if (bar_mode() != 2) return;
+    uint64_t key = (uint64_t)v;
+    pthread_mutex_lock(&lock);
+    uint32_t at = view_slot(key), to = at;
+    for (uint32_t k = 0; k < 4; k++) {  // (the handle may have been another view's before)
+        uint32_t i = (at + k) & (VIEWS - 1);
+        uint64_t have = atomic_load_explicit(&views[i].view, memory_order_relaxed);
+        if (have == key) { to = i; break; }
+        if (!have && to == at && atomic_load_explicit(&views[at].view, memory_order_relaxed)) to = i;
+    }
+    atomic_store_explicit(&views[to].view, 0, memory_order_seq_cst);
+    atomic_store_explicit(&views[to].image, (uint64_t)image, memory_order_seq_cst);
+    atomic_store_explicit(&views[to].view, key, memory_order_seq_cst);
+    pthread_mutex_unlock(&lock);
+}
+static BarItem *bar_view(VkImageView v) {  // NULL: not known
+    uint64_t key = (uint64_t)v;
+    uint32_t at = view_slot(key);
+    for (uint32_t k = 0; k < 4; k++) {
+        uint32_t i = (at + k) & (VIEWS - 1);
+        if (atomic_load_explicit(&views[i].view, memory_order_acquire) != key) continue;
+        uint64_t im = atomic_load_explicit(&views[i].image, memory_order_acquire);
+        return atomic_load_explicit(&views[i].view, memory_order_acquire) == key ? bar_image(&bar, im) : NULL;
+    }
+    return NULL;
+}
+
+// The one barrier there is so far. hold: it may be taken out again (bar_drop)
+static void barrier2(VkCommandBuffer cb, const VkDependencyInfo *di, bool hold);
+static void global_barrier(VkCommandBuffer cb, bool hold) {
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                           .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                           .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    barrier2(cb, &di, hold);
+    n_global++;
+}
+static void bar_now(void) {
+    if (!bar_cb_work) bar_cb_first = true;
+    global_barrier(bar_cb, false);
+    bar_recorded(&bar);
+}
+static void bar_keep(void) {
+    held = NULL;
+    bar_recorded_before(&bar);
+}
+static void bar_drop(void) {
+    held->fn = NULL;  // (the recorder steps over it)
+    held = NULL;
+    n_global--;
+}
+// Before a command that may touch everything
+static void bar_all(void) {
+    if (!bar_on) return;
+    if (held) bar_keep();
+    else if (bar_cb && !bar_in_pass && bar_open(&bar)) bar_now();
+    bar_did_write(&bar, &bar.any);
+    bar_did_read(&bar, &bar.any);
+    bar_cb_work = true;
+}
+static inline void bar_all_in(VkCommandBuffer cb) { if (bar_on && cb == bar_cb) bar_all(); }
+
+// Before a copy, blit or clear (outside a pass). src NULL: it reads nothing
+static void bar_copy(BarItem *src, BarItem *dst) {
+    if ((src && bar_read_needs(&bar, src)) || bar_write_needs(&bar, dst)) bar_now();
+    if (src) bar_did_read(&bar, src);
+    bar_did_write(&bar, dst);
+    bar_cb_work = true;
+}
+#define BAR_COPY(src, dst) do { if (bar_on && cb == bar_cb) bar_copy(src, dst); } while (0)
+#define BAR_IMG(h) bar_image(&bar, (uint64_t)(h))
+
+static void bar_pass_begin(const VkRenderingInfo *ri) {
+    BarItem *to[2 * 10];
+    int n = 0;
+    bool known = true;
+    for (uint32_t i = 0; i < ri->colorAttachmentCount + 2; i++) {
+        const VkRenderingAttachmentInfo *a = i < ri->colorAttachmentCount ? &ri->pColorAttachments[i]
+                                           : i == ri->colorAttachmentCount ? ri->pDepthAttachment : ri->pStencilAttachment;
+        const VkImageView v[2] = {a ? a->imageView : VK_NULL_HANDLE, a && a->resolveMode ? a->resolveImageView : VK_NULL_HANDLE};
+        for (int k = 0; k < 2; k++) {
+            if (!v[k]) continue;
+            BarItem *t = n < 20 ? bar_view(v[k]) : NULL;
+            if (t) to[n++] = t; else known = false;
+        }
+    }
+    if (bar_open(&bar)) {
+        bool need = !known || on <= 0 || bar_read_needs(&bar, &bar.buf);
+        for (int i = 0; i < n && !need; i++) need = bar_write_needs(&bar, to[i]);
+        if (need) bar_now();
+        else global_barrier(bar_cb, true);
+    }
+    for (int i = 0; i < n; i++) bar_did_write(&bar, to[i]);
+    bar_did_read(&bar, &bar.buf);
+    if (!known) bar_did_write(&bar, &bar.any), bar_did_read(&bar, &bar.any);
+    bar_in_pass = bar_cb_work = true;
+    bar_draws = BAR_DRAWS;
+}
+static void bar_pass_end(void) {
+    if (held) bar_drop();
+    bar_in_pass = false;
+    bar_draws = 0;
+}
+static void bar_draw(void) {
+    int n = draw_nviews;
+    draw_nviews = REC_READS_UNSAID;
+    if (n == REC_READS_UNSAID) { bar_all(); return; }
+    if (bar_draws <= 0) return;  // (its reads are in bar.any since the last draw that was looked at)
+    for (int i = 0; i < n; i++) {
+        if (!draw_views[i]) continue;
+        BarItem *t = bar_view(draw_views[i]);
+        if (!t) { n = REC_READS_ANY; break; }
+        if (held && bar_read_needs(&bar, t)) bar_keep();
+        bar_did_read(&bar, t);
+    }
+    if (n != REC_READS_ANY && --bar_draws > 0) return;
+    if (held) bar_keep();
+    bar_did_read(&bar, &bar.any);
+    bar_draws = 0;
+}
+static inline void bar_draw_in(VkCommandBuffer cb) { if (bar_on && cb == bar_cb) bar_draw(); }
+
+bool rec_draws_watched(void) { return bar_draws > 0; }
+void rec_draw_reads(int n, const VkImageView *v) { draw_nviews = n; draw_views = v; }
+
+void rec_main_begun(VkCommandBuffer cb, bool uploads) {
+    static bool said;
+    if (!said) {
+        said = true;
+        int m = bar_mode();
+        bar_on = m == 2;
+        bar_reset(&bar);
+        if (m) LOG("[vk] barriers: %s (LARECOMP_IMAGE_BARRIERS=%d)\n", m == 2 ? "only those the commands need" : "all of them: this value does nothing yet", m);
+    }
+    bar_cb = cb;
+    bar_cb_work = bar_cb_first = false;
+    if (uploads) bar_recorded(&bar);  // (that buffer runs first and ends with a barrier for everything submitted before)
+}
+bool rec_main_covers_uploads(VkCommandBuffer cb) {
+    if (!bar_on || cb != bar_cb || !bar_cb_first) return false;
+    n_asked++;  // (and left out)
+    return true;
+}
+
+void rec_barrier(VkCommandBuffer cb, bool if_needed) {
+    n_asked++;
+    if (!bar_on || cb != bar_cb) { global_barrier(cb, false); return; }
+    bool work = bar.work;
+    if (!bar_ask(&bar)) { n_idle += !work; return; }
+    if (!if_needed) bar_now();
+}
+
+// The counts a frame, every 5 s (with LARECOMP_IMAGE_BARRIERS set, 0 too, or LARECOMP_VK_PROF)
+static void bar_frame(void) {
+    static int log = -1;
+    static uint64_t next;
+    if (log < 0) log = getenv("LARECOMP_IMAGE_BARRIERS") != NULL || prof;
+    bar_all();  // (frame generation's thread reads and writes images between this submission and the next)
+    if (!log) return;
+    bar_frames++;
+    uint64_t t = NOW();
+    if (t < next) return;
+    double f = (double)bar_frames;
+    if (next) LOG("[vk] barriers a frame: %.1f asked for, %.1f global, 0.0 by image, %.1f left out (%.1f with nothing since the last)\n",
+                  n_asked / f, n_global / f, ((double)n_asked - (double)n_global) / f, n_idle / f);
+    next = t + 5000000000ull;
+    n_asked = n_global = n_idle = bar_frames = 0;
+}
+
 // ================================================================== commands
 // Scalar arguments: a struct of the command buffer and the values, made by a macro from the parameter list.
 #define CMD_ARGS(name, ...) typedef struct { VkCommandBuffer cb; __VA_ARGS__ } name##Args;
@@ -683,10 +915,11 @@ bool rec_present_recreate(void) { return atomic_exchange_explicit(&present_recre
 
 CMD_ARGS(CmdDispatch, uint32_t x, y, z;)
 static void CmdDispatch_run(const void *p) { const CmdDispatchArgs *a = p; vkCmdDispatch(a->cb, a->x, a->y, a->z); }
-void rec_CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) { CMD_QUEUE(CmdDispatch, cb, x, y, z); }
+void rec_CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) { bar_all_in(cb); CMD_QUEUE(CmdDispatch, cb, x, y, z); }
 CMD_ARGS(CmdDispatchBase, uint32_t bx, by, bz, x, y, z;)
 static void CmdDispatchBase_run(const void *p) { const CmdDispatchBaseArgs *a = p; vkCmdDispatchBase(a->cb, a->bx, a->by, a->bz, a->x, a->y, a->z); }
 void rec_CmdDispatchBase(VkCommandBuffer cb, uint32_t bx, uint32_t by, uint32_t bz, uint32_t x, uint32_t y, uint32_t z) {
+    bar_all_in(cb);
     CMD_QUEUE(CmdDispatchBase, cb, bx, by, bz, x, y, z);
 }
 
@@ -697,6 +930,7 @@ void rec_CmdBindIndexBuffer(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off, 
 CMD_ARGS(CmdEndRendering, char pad_;)
 static void CmdEndRendering_run(const void *p) { vkCmdEndRendering(((const CmdEndRenderingArgs *)p)->cb); }
 void rec_CmdEndRendering(VkCommandBuffer cb) {
+    if (bar_on && cb == bar_cb) bar_pass_end();
     if (on <= 0) { vkCmdEndRendering(cb); return; }
     ENQ_T0();
     ((CmdEndRenderingArgs *)push(CmdEndRendering_run, sizeof(CmdEndRenderingArgs), 0))->cb = cb;
@@ -815,6 +1049,7 @@ static void CmdDraw_run(const void *p) {
     if (!draw_dropped()) vkCmdDraw(a->cb, a->count, a->inst, a->first, a->first_inst);
 }
 void rec_CmdDraw(VkCommandBuffer cb, uint32_t count, uint32_t inst, uint32_t first, uint32_t first_inst) {
+    bar_draw_in(cb);
     CmdDrawArgs a = {cb, count, inst, first, first_inst};
     if (on <= 0) { CmdDraw_run(&a); return; }
     ENQ_T0();
@@ -831,6 +1066,7 @@ static void CmdDrawIndirect_run(const void *p) {
     else vkCmdDrawIndirect(a->cb, a->buf, a->off, a->n, a->stride);
 }
 void rec_CmdDrawIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off, uint32_t n, uint32_t stride, bool indexed) {
+    bar_draw_in(cb);
     CmdDrawIndirectArgs a = {cb, buf, off, n, stride, indexed};
     if (on <= 0) { CmdDrawIndirect_run(&a); return; }
     ENQ_T0();
@@ -844,6 +1080,7 @@ static void CmdDrawIndexed_run(const void *p) {
     if (!draw_dropped()) vkCmdDrawIndexed(a->cb, a->count, a->inst, a->first, a->base, a->first_inst);
 }
 void rec_CmdDrawIndexed(VkCommandBuffer cb, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst) {
+    bar_draw_in(cb);
     CmdDrawIndexedArgs a = {cb, count, inst, first, base, first_inst};
     if (on <= 0) { CmdDrawIndexed_run(&a); return; }
     ENQ_T0();
@@ -946,6 +1183,7 @@ static void CmdExecuteCommands_run(const void *p) {
     vkCmdExecuteCommands(a->cb, a->n, after(a, sizeof *a));
 }
 void rec_CmdExecuteCommands(VkCommandBuffer cb, uint32_t n, const VkCommandBuffer *cbs) {
+    bar_all_in(cb);
     if (on <= 0) { vkCmdExecuteCommands(cb, n, cbs); return; }
     ENQ_T0();
     CmdExecuteCommandsArgs *a = push(CmdExecuteCommands_run, sizeof *a, n * sizeof *cbs);
@@ -1067,42 +1305,50 @@ static void xfer(PktFn fn, const XferArgs *x, const void *regions, size_t size) 
     ENQ_END();
 }
 void rec_CmdCopyBuffer(VkCommandBuffer cb, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy *r) {
+    BAR_COPY(&bar.buf, &bar.buf);
     if (on <= 0) { vkCmdCopyBuffer(cb, src, dst, n, r); return; }
     XferArgs x = {.cb = cb, .h1 = (uint64_t)src, .h2 = (uint64_t)dst, .n = n};
     xfer(copy_buffer_run, &x, r, sizeof *r);
 }
 void rec_CmdCopyImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageCopy *r) {
+    BAR_COPY(BAR_IMG(src), BAR_IMG(dst));
     if (on <= 0) { vkCmdCopyImage(cb, src, sl, dst, dl, n, r); return; }
     XferArgs x = {.cb = cb, .h1 = (uint64_t)src, .h2 = (uint64_t)dst, .l1 = sl, .l2 = dl, .n = n};
     xfer(copy_image_run, &x, r, sizeof *r);
 }
 void rec_CmdBlitImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageBlit *r, VkFilter f) {
+    BAR_COPY(BAR_IMG(src), BAR_IMG(dst));
     if (on <= 0) { vkCmdBlitImage(cb, src, sl, dst, dl, n, r, f); return; }
     XferArgs x = {.cb = cb, .h1 = (uint64_t)src, .h2 = (uint64_t)dst, .l1 = sl, .l2 = dl, .n = n, .filter = f};
     xfer(blit_image_run, &x, r, sizeof *r);
 }
 void rec_CmdResolveImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageResolve *r) {
+    BAR_COPY(BAR_IMG(src), BAR_IMG(dst));
     if (on <= 0) { vkCmdResolveImage(cb, src, sl, dst, dl, n, r); return; }
     XferArgs x = {.cb = cb, .h1 = (uint64_t)src, .h2 = (uint64_t)dst, .l1 = sl, .l2 = dl, .n = n};
     xfer(resolve_image_run, &x, r, sizeof *r);
 }
 void rec_CmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageLayout dl, uint32_t n, const VkBufferImageCopy *r) {
+    BAR_COPY(&bar.buf, BAR_IMG(dst));
     if (on <= 0) { vkCmdCopyBufferToImage(cb, src, dst, dl, n, r); return; }
     XferArgs x = {.cb = cb, .h1 = (uint64_t)src, .h2 = (uint64_t)dst, .l2 = dl, .n = n};
     xfer(buffer_to_image_run, &x, r, sizeof *r);
 }
 void rec_CmdCopyImageToBuffer(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkBuffer dst, uint32_t n, const VkBufferImageCopy *r) {
+    BAR_COPY(BAR_IMG(src), &bar.buf);
     if (on <= 0) { vkCmdCopyImageToBuffer(cb, src, sl, dst, n, r); return; }
     XferArgs x = {.cb = cb, .h1 = (uint64_t)src, .h2 = (uint64_t)dst, .l1 = sl, .n = n};
     xfer(image_to_buffer_run, &x, r, sizeof *r);
 }
 void rec_CmdClearColorImage(VkCommandBuffer cb, VkImage img, VkImageLayout l, const VkClearColorValue *c, uint32_t n, const VkImageSubresourceRange *rg) {
+    BAR_COPY(NULL, BAR_IMG(img));
     if (on <= 0) { vkCmdClearColorImage(cb, img, l, c, n, rg); return; }
     XferArgs x = {.cb = cb, .h1 = (uint64_t)img, .l1 = l, .n = n, .clear.color = *c};
     xfer(clear_color_run, &x, rg, sizeof *rg);
 }
 void rec_CmdClearDepthStencilImage(VkCommandBuffer cb, VkImage img, VkImageLayout l, const VkClearDepthStencilValue *c, uint32_t n,
                                    const VkImageSubresourceRange *rg) {
+    BAR_COPY(NULL, BAR_IMG(img));
     if (on <= 0) { vkCmdClearDepthStencilImage(cb, img, l, c, n, rg); return; }
     XferArgs x = {.cb = cb, .h1 = (uint64_t)img, .l1 = l, .n = n, .clear.ds = *c};
     xfer(clear_ds_run, &x, rg, sizeof *rg);
@@ -1121,7 +1367,7 @@ static void CmdPipelineBarrier2_run(const void *p) {
     di.pImageMemoryBarriers = di.imageMemoryBarrierCount ? im : NULL;
     vkCmdPipelineBarrier2(a->cb, &di);
 }
-void rec_CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *di) {
+static void barrier2(VkCommandBuffer cb, const VkDependencyInfo *di, bool hold) {
     if (on <= 0) { vkCmdPipelineBarrier2(cb, di); return; }
     if (di->pNext) FATAL("[vk] recorder: a chained dependency\n");
     for (uint32_t i = 0; i < di->memoryBarrierCount; i++) if (di->pMemoryBarriers[i].pNext) FATAL("[vk] recorder: a chained barrier\n");
@@ -1139,8 +1385,13 @@ void rec_CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *di) {
     uint8_t *b = after(m, sm);
     if (sb) memcpy(b, di->pBufferMemoryBarriers, sb);
     if (si) memcpy(after(b, sb), di->pImageMemoryBarriers, si);
+    if (hold) held = (PktHdr *)a - 1, held_at = wpos - held->size;
     commit();
     ENQ_END();
+}
+void rec_CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *di) {
+    bar_all_in(cb);
+    barrier2(cb, di, false);
 }
 
 // ---- rendering: the info, its colour attachments, then the depth and stencil ones (nothing chained)
@@ -1154,6 +1405,7 @@ static void CmdBeginRendering_run(const void *p) {
     vkCmdBeginRendering(a->cb, &ri);
 }
 void rec_CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri) {
+    if (bar_on && cb == bar_cb) bar_pass_begin(ri);
     if (on <= 0) { vkCmdBeginRendering(cb, ri); return; }
     if (ri->pNext) FATAL("[vk] recorder: a chained rendering info\n");
     for (uint32_t i = 0; i < ri->colorAttachmentCount; i++) if (ri->pColorAttachments[i].pNext) FATAL("[vk] recorder: a chained attachment\n");
