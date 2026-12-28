@@ -19,8 +19,8 @@ void widescreen_set_factor(float f) { g_wide = f; }
 float widescreen_factor(void) { return g_wide; }
 // F1 > HUD width as it applies now (Auto follows the picture's shape)
 int widescreen_hud_width(void) { return hud_width_for(g_settings.hud_width, g_wide); }
-// F1 > HUD width has something to move (layouts.c)
-bool widescreen_hud_moves(void) { return widescreen_hud_width() > 0 && fabsf(g_wide - 1) > 0.01f; }
+// The window isn't 16:9: the layouts' answers matter (layouts.c)
+bool widescreen_boxed(void) { return fabsf(g_wide - 1) > 0.01f; }
 
 // Effects drawn as a mesh around the camera, sized to cover a 16:9 view: with the widened camera their outer edge
 // shows (Mysterious Woods fog ring: a hard-edged oval at 32:9, a stray cloud piece at the far left). Their draws
@@ -62,16 +62,21 @@ bool widescreen_effect_fills(uint64_t fs_hash) {
 // width, two dark bars beside the box at 32:9 (user 2026-10-20). A layout (ui2d) draw's vertex uniforms hold the
 // projection (floats 0-15), the pane's model-view rows (16-27) and its rect (132-135: width, height, left, top; y up).
 static bool ortho(const float *u) { return u[15] == 1 && u[12] == 0 && u[13] == 0 && u[0] > 0; }  // (the projection's)
+// (a layout seen by a camera, its panes a distance away and some of them tilted: the start page of Pokémon Z-A's Pokédex)
+static bool seen(const float *u) { return !g_game_is_la && u[15] == 0 && u[14] < 0 && u[12] == 0 && u[13] == 0 && u[0] > 0; }
+bool widescreen_ui_tilted(const float *u, uint64_t size) { return u && size == 560 && seen(u) && fabsf(u[24]) + fabsf(u[25]) > 0.001f; }
 // The pane's bounds on the screen (-1..1 each way; false: not a layout draw).
 bool widescreen_ui_pane_bounds(const float *u, uint64_t size, float lo[2], float hi[2]) {
-    if (!u || size != 560 || !ortho(u) || u[5] == 0) return false;
+    if (!u || size != 560 || !(ortho(u) || seen(u)) || u[5] == 0) return false;
     float w = u[132], h = u[133], l = u[134], t = u[135];
     if (!(w > 0) || !(h > 0) || !(w < 1e5f) || !(h < 1e5f)) return false;
     lo[0] = lo[1] = 1e9f, hi[0] = hi[1] = -1e9f;
     for (int i = 0; i < 4; i++) {
         float x = l + (i & 1 ? w : 0), y = t - (i & 2 ? h : 0);
         float X = u[16] * x + u[17] * y + u[19], Y = u[20] * x + u[21] * y + u[23], Z = u[24] * x + u[25] * y + u[27];
-        float n[2] = {u[0] * X + u[1] * Y + u[2] * Z + u[3], u[4] * X + u[5] * Y + u[6] * Z + u[7]};
+        float d = u[14] * Z + u[15];  // (1, or how far away it is)
+        if (!(d > 0)) return false;
+        float n[2] = {(u[0] * X + u[1] * Y + u[2] * Z + u[3]) / d, (u[4] * X + u[5] * Y + u[6] * Z + u[7]) / d};
         for (int k = 0; k < 2; k++) lo[k] = fminf(lo[k], n[k]), hi[k] = fmaxf(hi[k], n[k]);
     }
     return true;
@@ -99,6 +104,11 @@ int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis, 
     if (!widescreen_ui_piece(u, size, images, &p)) return 0;
     int in_row = axis ? 0 : hud_row(&row, &p, frame), side = hud_alone(&p, axis);  // (hud_row hears of all of them)
     return side ? side : in_row;
+}
+// (the same: at a place in the world, which its marks in both directions say)
+bool widescreen_ui_own_world(const float *u, uint64_t size) {
+    HudPiece p;
+    return widescreen_ui_piece(u, size, 1, &p) && p.marks == 2;
 }
 // true for bounds that don't cover the screen: a smaller pane (such a draw stays in the 16:9 box)
 bool widescreen_ui_bounds_partial(const float lo[2], const float hi[2]) {
@@ -191,13 +201,13 @@ static void za_place(Cpu *c) {
     float w = g_wide;
     if (w > 1.0f) o[0] = 960 + (o[0] - 960) * w, o[4] *= w;
     else if (w < 1.0f && w > 0) o[1] = 540 + (o[1] - 540) / w, o[5] /= w;
-    if (w != 1.0f && widescreen_hud_width() > 0) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
+    if (w != 1.0f) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
 }
 
-static bool za_view_tried, za_layout_tried;
+static bool za_view_tried, za_layout_tried, za_names;  // (za_names: a layout's name is known to be at +0x30)
 static uint64_t za_layout_at;
 RT_ON_RESET(za_view_reset) {  // (codehooks_reset: the pads)
-    za_view_body = za_place_body = NULL; za_view_tried = za_layout_tried = false; za_layout_at = 0;
+    za_view_body = za_place_body = NULL; za_view_tried = za_layout_tried = za_names = false; za_layout_at = 0;
     memset(za_cams, 0, sizeof za_cams), memset(za_fovys, 0, sizeof za_fovys), memset(za_aspects, 0, sizeof za_aspects);
 }
 
@@ -233,12 +243,15 @@ static void za_view_hook(void) {
     extern bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
     if (at[0] && at[1] && codehooks_entry_body(at[1], za_place, &za_place_body)) codehooks_entry_body(at[0], za_view_update, &za_view_body);
     za_layout_at = at[2];
+    static const uint8_t v202[8] = {0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A};
+    za_names = !memcmp(g_main_build_id, v202, sizeof v202);
     LOG("[widescreen] Pokémon Z-A camera at %llx, places on the screen at %llx: %s\n", (unsigned long long)at[0],
         (unsigned long long)at[1], za_view_body ? "hooked" : "not hooked (16:9)");
 }
-// F1 > HUD width: the call that records a layout (layouts.c), only once there is something to move
+bool widescreen_names(void) { return za_names; }
+// The call that records a layout (layouts.c), only once the window isn't 16:9
 static void za_layout_hook(void) {
-    if (za_layout_tried || !za_view_body || !widescreen_hud_moves()) return;
+    if (za_layout_tried || !za_view_body || !widescreen_boxed()) return;
     za_layout_tried = true;
     extern bool layouts_hook(uint64_t at);
     LOG("[widescreen] Pokémon Z-A layouts at %llx: %s\n", (unsigned long long)za_layout_at,

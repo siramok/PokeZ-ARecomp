@@ -1,6 +1,7 @@
 // Pokémon Z-A: its 2D screens and its HUD are layouts (nn::ui2d). Each is recorded by one call of the library's
-// Layout::Draw, so what belongs together is known there, and only there: to the renderer they are single quads. With F1 >
-// HUD width the pieces go out to the window's sides, each group of a layout as a whole (hud_groups.h). The answer travels
+// Layout::Draw, so what belongs together is known there, and only there: to the renderer they are single quads. In a
+// window that isn't 16:9 a layout says which of its groups go out to the sides with F1 > HUD width (hud_groups.h), what stands
+// at a place in the world and what is a wipe: those go on past the 16:9 box, whatever the HUD width. The answer travels
 // in the draw's record (CmdRec f[2], which a draw doesn't use).
 #include <stdlib.h>
 #include <string.h>
@@ -13,13 +14,25 @@
 extern volatile bool g_rec_note;  // cmdbuf.c: note what is recorded: the first since g_rec_first was cleared, and the last
 extern _Thread_local CmdRec *g_rec_first, *g_rec_last;
 extern bool widescreen_ui_piece(const float *u, uint64_t size, int images, HudPiece *p);  // widescreen.c
+extern bool widescreen_boxed(void), widescreen_names(void);  // (the window isn't 16:9; and a layout's name is known to be at +0x30)
 
 static GuestFn layout_draw_body;
 static _Thread_local CmdRec **g_draw;  // (the layout's draws, and the same as pieces)
 static _Thread_local HudPiece *g_piece;
 static _Thread_local int g_cap;
 
-static void layout_pieces(CmdRec *r, const CmdRec *last) {
+// A wipe, by its layout's name: a layout of its own that hides the whole screen on the way to a menu, a battle or another
+// place. (Not the title card's nor the rank-up's: they have letters near the screen's sides)
+static bool layout_wipe(const Cpu *c) {
+    static const char *const names[] = {"transition_dim_", "transition_prebattle_", "transition_switch_"};
+    if (!widescreen_names() || !c->x[0]) return false;
+    const char *name = *(const char *const *)(uintptr_t)(c->x[0] + 0x30);
+    for (size_t i = 0; name && i < sizeof names / sizeof *names; i++)
+        if (!strncmp(name, names[i], strlen(names[i]))) return true;
+    return false;
+}
+
+static void layout_pieces(CmdRec *r, const CmdRec *last, bool wipe) {
     const float *u = NULL;
     uint64_t size = 0, shader = 0;
     int images = 0, n = 0;
@@ -57,9 +70,9 @@ static void layout_pieces(CmdRec *r, const CmdRec *last) {
         if (r == last) break;
         r = (CmdRec *)((uint8_t *)r + r->size);
     }
-    hud_layout(g_piece, n);
+    if (!wipe) hud_layout(g_piece, n);
     for (int i = 0; i < n; i++) {
-        uint32_t tag = LAYOUT_PIECE | (uint32_t)(g_piece[i].side[0] + 1) | (uint32_t)(g_piece[i].side[1] + 1) << 2;
+        uint32_t tag = LAYOUT_PIECE | (uint32_t)(g_piece[i].side[0] + 1) | (uint32_t)(g_piece[i].side[1] + 1) << 2 | (g_piece[i].world ? LAYOUT_WORLD : 0) | (wipe ? LAYOUT_WIPE : 0);
         memcpy(&g_draw[i]->f[2], &tag, 4);
     }
 }
@@ -72,16 +85,16 @@ __attribute__((noinline)) static CmdRec **rec_first(void) {
 }
 
 static void layout_draw(Cpu *c) {
-    extern bool widescreen_hud_moves(void);  // widescreen.c
-    bool moves = widescreen_hud_moves();
-    if (g_rec_note != moves) g_rec_note = moves;
-    if (!moves) { layout_draw_body(c); return; }
+    bool boxed = widescreen_boxed();
+    if (g_rec_note != boxed) g_rec_note = boxed;
+    if (!boxed) { layout_draw_body(c); return; }
+    bool wipe = layout_wipe(c);
     // (this thread's own: layouts are recorded by several at once. The list is still being recorded, so nothing reads it yet)
     CmdRec **first = rec_first(), *outer = *first;
     *first = NULL;
     layout_draw_body(c);
     if (rec_first() != first) return;  // (a job that went on in another thread: its pieces go by their own edges)
-    if (*first) layout_pieces(*first, g_rec_last);
+    if (*first) layout_pieces(*first, g_rec_last, wipe);
     if (outer) *first = outer;  // (a layout within a layout)
 }
 
