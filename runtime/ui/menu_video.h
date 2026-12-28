@@ -18,11 +18,52 @@ static double video_native(double *w, double *h) {
 static bool upscaling_on(bool in_game) {
     if (in_game) return vk_taa_upscaling();
     return g_settings.upscaler == UPSCALE_DLSS ||
+           (g_settings.taa != TAA_GAME && g_settings.taa != TAA_DLAA && g_settings.up_dynamic) ||
            (g_settings.taa != TAA_GAME && g_settings.taa != TAA_DLAA && (g_settings.taa == TAA_XESS ? g_settings.xess_render : g_settings.taa_render) < 100);
 }
 #else
 static bool upscaling_on(bool) { return false; }
 #endif
+
+// The least Dynamic may go down to (output_scale.c output_scale_lowest): under Resolution, or under Upscaling quality (up).
+// dlss: that runs, and takes no less than its own least
+static void row_lowest(bool in_game, bool up, bool dlss) {
+    static const int pct[] = {0, 33, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100};
+    enum { N = sizeof pct / sizeof *pct };
+    char lb[N][32];
+    const char *names[N];
+    double w = 0, h = 0;
+    output_scale_size(&w, &h);
+    int cur = 0;
+    for (int i = 0; i < N; i++) {
+        if (i) snprintf(lb[i], sizeof lb[i], "%d%%", pct[i]);
+        else if (in_game && h > 0) snprintf(lb[i], sizeof lb[i], "Auto (%.0f%%)", output_scale_lowest(h, up, 0) * 100);
+        else snprintf(lb[i], sizeof lb[i], "Auto");
+        names[i] = lb[i];
+        if (i && abs(pct[i] - g_settings.dyn_lowest) < abs(pct[cur] - g_settings.dyn_lowest)) cur = i;
+    }
+    if (opt_choice(TR("Lowest resolution", "Resolução mínima"), &cur, names, N, 0,
+                   up ? TR("How small Dynamic may draw the 3D world when your graphics card can't keep up, in percent of the "
+                           "Resolution's width and height. Higher stays sharper, lower holds the frame rate in heavier places. "
+                           "50% is what Performance draws. Auto chooses for your display.\nCPU: none. GPU: high.",
+                           "O quão pequeno o Dinâmico pode desenhar o mundo 3D quando a sua placa de vídeo não dá conta, em "
+                           "porcentagem da largura e da altura da Resolução. Mais alto fica mais nítido, mais baixo segura a "
+                           "taxa de quadros em lugares mais pesados. 50% é o que o Desempenho desenha. Auto escolhe para a sua "
+                           "tela.\nCPU: nenhum. GPU: alto.")
+                      : TR("How far Dynamic may lower the resolution when your graphics card can't keep up, in percent of your "
+                           "display's width and height. Higher stays sharper, lower holds the frame rate in heavier places. "
+                           "Auto chooses for your display.\nCPU: none. GPU: high.",
+                           "Até onde a Dinâmica pode baixar a resolução quando a sua placa de vídeo não dá conta, em porcentagem "
+                           "da largura e da altura da sua tela. Mais alto fica mais nítido, mais baixo segura a taxa de quadros "
+                           "em lugares mais pesados. Auto escolhe para a sua tela.\nCPU: nenhum. GPU: alto."), false))
+        g_settings.dyn_lowest = pct[cur];
+    if (up && dlss && in_game && g_settings.dyn_lowest && g_settings.dyn_lowest / 100.0 < vk_dlaa_least_share() - 0.005) {
+        static char note[200];
+        snprintf(note, sizeof note, TR("DLSS takes no less than %.0f%% while the resolution changes, so it stops there.",
+                                       "O DLSS não aceita menos de %.0f%% enquanto a resolução muda, então ele para aí."), vk_dlaa_least_share() * 100);
+        opt_note(note);
+    }
+}
 
 static void row_resolution(bool in_game, bool la) {
     (void)la;
@@ -81,6 +122,7 @@ static void row_resolution(bool in_game, bool la) {
         *set = mode[cur];
         if (!up) g_settings.res_auto = false;
     }
+    if (!up && g_settings.res_mode == RES_DYNAMIC) row_lowest(in_game, false, false);
 }
 
 static void rows_upscaling(bool in_game, bool la) {
@@ -176,7 +218,9 @@ static void rows_upscaling(bool in_game, bool la) {
     int share = xess ? g_settings.xess_render : k == U_DLSS ? (dlaa ? 100 : g_settings.dlss_render) : g_settings.taa_render, q = k == U_DLSS && !dlaa ? 1 : 0;
     for (int i = q; i < np; i++) if (abs(share - pct[i]) < abs(share - pct[q])) q = i;
     char lb[XESS_MODES][64];
-    const char *qs[XESS_MODES];
+    const char *qs[XESS_MODES + 1];
+    // (after them, Dynamic: the share follows the load. With DLAA alone it means nothing)
+    const bool dynamic = g_settings.up_dynamic && !dlaa;
     for (int i = 0; i < np; i++) {
         double w = 0, h = 0;
         output_scale_size(&w, &h);
@@ -187,6 +231,8 @@ static void rows_upscaling(bool in_game, bool la) {
         else snprintf(lb[i], sizeof lb[i], "%s", name[i]);
         qs[i] = lb[i];
     }
+    qs[np] = TR("Dynamic", "Dinâmico");
+    if (dynamic) q = np;
     if (k == U_OFF) {  // (greyed out under Off, so that it is known to be there)
         static const char *const none[] = {"-"};
         int z = 0;
@@ -196,22 +242,32 @@ static void rows_upscaling(bool in_game, bool la) {
                       "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Ligue o Upscaling antes."));
         return;
     }
-    if (opt_choice(TR("Upscaling quality", "Modo do upscaling"), &q, qs, np, xess ? 3 : 1,
+    if (opt_choice(TR("Upscaling quality", "Modo do upscaling"), &q, qs, np + 1, xess ? 3 : 1,
                    xess ? TR("How small the 3D world is drawn before Upscaling rebuilds it. Ultra Quality Plus is the sharpest that "
                              "raises the FPS, Ultra Performance the fastest and blurriest. Intel's names are one step off: its "
                              "Quality draws as small as Balanced with FSR and DLSS. Native AA doesn't draw smaller: it only "
-                             "smooths edges, and costs FPS.",
+                             "smooths edges, and costs FPS. Dynamic changes the size while you play, as sharp as your "
+                             "graphics card can draw at your FPS limit.",
                              "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Ultra qualidade Plus é a "
                              "mais nítida que aumenta o FPS, Ultra desempenho a mais rápida e borrada. Os nomes da Intel ficam um "
                              "passo adiante: a Qualidade dela desenha tão pequeno quanto o Equilibrado do FSR e do DLSS. AA nativo "
-                             "não desenha menor: só suaviza as bordas, e custa FPS.") :
+                             "não desenha menor: só suaviza as bordas, e custa FPS. Dinâmico muda o tamanho durante o jogo, "
+                             "tão nítido quanto a sua placa de vídeo consegue no seu limite de FPS.") :
                    TR("How small the 3D world is drawn before Upscaling rebuilds it. Quality is the sharpest that raises the "
                       "FPS, Performance the fastest and blurriest. Native AA doesn't draw smaller: it only smooths edges, "
-                      "and costs FPS (with DLSS this is DLAA).",
+                      "and costs FPS (with DLSS this is DLAA). Dynamic changes the size while you play, as sharp as your "
+                      "graphics card can draw at your FPS limit.",
                       "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Qualidade é a mais nítida "
                       "que aumenta o FPS, Desempenho a mais rápida e borrada. AA nativo não desenha menor: só suaviza as "
-                      "bordas, e custa FPS (no DLSS, é o DLAA)."), false)) {
-        if (xess) g_settings.xess_render = pct[q];
+                      "bordas, e custa FPS (no DLSS, é o DLAA). Dinâmico muda o tamanho durante o jogo, tão nítido quanto a "
+                      "sua placa de vídeo consegue no seu limite de FPS."), false)) {
+        g_settings.up_dynamic = q == np;
+        if (q == np) {
+            if (k == U_DLSS) {  // (from DLAA too)
+                g_settings.upscaler_auto = false, g_settings.upscaler = UPSCALE_DLSS;
+                if (g_settings.taa == TAA_DLAA) g_settings.taa = TAA_GAME;
+            }
+        } else if (xess) g_settings.xess_render = pct[q];
         else if (k != U_DLSS) g_settings.taa_render = pct[q];
         else {
             g_settings.upscaler_auto = false;
@@ -222,6 +278,7 @@ static void rows_upscaling(bool in_game, bool la) {
             }
         }
     }
+    if (g_settings.up_dynamic && (k != U_DLSS || g_settings.upscaler == UPSCALE_DLSS)) row_lowest(in_game, true, k == U_DLSS);
 #else
     (void)la;
 #endif

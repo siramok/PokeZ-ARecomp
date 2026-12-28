@@ -21,6 +21,7 @@ int g_present_crop[4] = {0, 0, 1920, 1080};
 bool am_handheld(void) { return false; }
 void pace_hitch(const char *why) { (void)why; }
 void pace_settings_changed(const char *what) { (void)what; }
+volatile uint32_t g_display_mhz;  // (hle/framepace.c)
 bool devtools_view(double dw, double dh, double *x, double *y, double *w, double *h) {
     (void)dw; (void)dh; (void)x; (void)y; (void)w; (void)h;
     return false;

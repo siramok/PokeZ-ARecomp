@@ -60,6 +60,8 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 **Performance**
 - Any frame rate from 30 fps (as on the Switch) to uncapped, at the game's normal speed (game version 2.0.2; 30 or 60 fps on older ones)
 - Resolution from 25% of your display up to 4x (1x = 1080p), plus Dynamic and Native, scaled to the window with AMD FSR 1
+- Dynamic lowers the resolution only as far as your graphics card needs to hold the FPS limit, down to a lowest size you
+  choose. It works on its own and as the Upscaling quality of DLSS, FSR and XeSS, also with frame generation
 - Upscaling with AMD FSR 2 or 3.1 (any card) or NVIDIA DLSS (RTX cards), from Native AA to Ultra Performance. DLSS needs
   NVIDIA's `nvngx_dlss.dll` (not included) next to `lasrecomp.exe` (Linux: see
   [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux)). Optional AMD FSR 4.1.2 on Linux with a user-supplied FidelityFX provider (RDNA4; see

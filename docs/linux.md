@@ -61,7 +61,7 @@ runs in its place. The Windows version under Wine or Proton is untested with it.
 
 F1 > Display > Upscaling > **NVIDIA DLSS** with its **Upscaling quality** (Native AA is DLAA, anti-aliasing at the scene's
 own size; Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33% of the Resolution, rebuilt to the whole of
-it; DLSS then does the temporal anti-aliasing) run on Linux as on
+it; Dynamic changes the size while you play, down to 50%; DLSS then does the temporal anti-aliasing) run on Linux as on
 Windows, through the NGX core of NVIDIA's proprietary driver (`libnvidia-ngx.so.1`, loaded at run time: nothing of
 NVIDIA's is compiled in or shipped). Needs an RTX GPU and the DLSS model library, `libnvidia-ngx-dlss.so.<version>`
 from NVIDIA's DLSS SDK (`lib/Linux_x86_64/rel/` in https://github.com/NVIDIA/DLSS): put it in the data folder

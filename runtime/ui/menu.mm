@@ -583,10 +583,13 @@ extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/cont
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
+extern "C" double output_scale_dynamic_share(void);
 extern "C" bool output_scale_handheld(void);
 extern "C" void output_scale_size(double *w, double *h);
+extern "C" double output_scale_lowest(double lines, bool up, int pct);
 #ifndef __APPLE__
 extern "C" bool vk_taa_upscaling(void);
+extern "C" double vk_dlaa_least_share(void);
 #endif
 
 #ifndef __APPLE__
@@ -1056,8 +1059,10 @@ static void row_fullscreen(bool in_game, bool la) {
 static void row_show_fps(bool in_game, bool la) {
     (void)in_game, (void)la;
     opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
-               TR("Shows the frames per second (FPS) in the top right corner.",
-                  "Mostra os quadros por segundo (FPS) no canto superior direito."));
+               TR("Shows the frames per second (FPS) in the top right corner. With dynamic resolution, also how large the "
+                  "game is drawn at the moment.",
+                  "Mostra os quadros por segundo (FPS) no canto superior direito. Com a resolução dinâmica, também o tamanho em "
+                  "que o jogo é desenhado no momento."));
 }
 
 static void row_frame_rate(bool in_game, bool la) {
@@ -2272,6 +2277,9 @@ static const char *fps_text(char *out, size_t cap) {
 #endif
     if (shown > 0) snprintf(out, cap, TR("%.0f fps (%.0f shown)", "%.0f fps (%.0f exibidos)"), own, shown);
     else snprintf(out, cap, "%.0f fps", game);
+    const double share = output_scale_dynamic_share();
+    const size_t n = strlen(out);
+    if (share > 0 && n < cap) snprintf(out + n, cap - n, TR(", drawn at %.0f%%", ", desenhado em %.0f%%"), share * 100);
     return out;
 }
 
@@ -2783,7 +2791,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
-            char ft[48];
+            char ft[64];
             if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %s | %s", tw, th, g_settings.show_fps ? fps_text(ft, sizeof ft) : "", rk);
         }
         ImDrawData *dd = ImGui::GetDrawData();
@@ -2841,7 +2849,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::SetNextWindowBgAlpha(0.5f);
         ImGui::Begin("##fps", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
-        char ft[48];
+        char ft[64];
         ImGui::TextUnformatted(fps_text(ft, sizeof ft));
         ImGui::End();
     }

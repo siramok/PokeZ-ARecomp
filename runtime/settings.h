@@ -76,6 +76,9 @@ typedef struct {
                          // 67 Quality, 58 Balanced, 50 Performance, 33 Ultra Performance); DLSS replaces the temporal AA
     int xess_render;     // Temporal AA Intel XeSS: the same for it, 33-100, by its modes' names (vulkan/xess_rules.h; F1: 100 Native Anti-Aliasing,
                          // 77 Ultra Quality Plus, 67 Ultra Quality, 59 Quality, 50 Balanced, 43 Performance, 33 Ultra Performance)
+    bool up_dynamic;     // F1 > Upscaling quality, Dynamic: the scene's share follows the load (nvn/output_scale.c) in place of the three above
+    int dyn_lowest;      // Dynamic, with and without upscaling: the least share of the full size per side in percent, 33-100; 0: Auto
+                         // (nvn/output_scale.c output_scale_lowest)
     int dlss_model;      // DLSS's and DLAA's model, NVIDIA's render preset: 0 the one DLSS picks for the mode, 6 F (DLSS 3), 11 K
                          // (DLSS 4), 12 L, 13 M (DLSS 4.5); ini: auto / f / k / l / m
     int gpu_compat[GPU_COMPAT_N];  // GPU_AUTO / GPU_ON / GPU_OFF per GPU_* feature (Compatibility)
@@ -257,7 +260,7 @@ typedef struct {         // the PC, as the rules see it
     int game;            // the game version: 1 2.0.2, -1 another one, 0 not known yet
 } VideoPc;
 typedef struct { int size, up, share, fps; } VideoChoice;  // F1's Resolution (RES_*), Upscaling (VUP_*), its quality in
-                                                           // percent (100: Native AA) and Frame limit
+                                                           // percent (100: Native AA, 0: Dynamic) and Frame limit
 typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*

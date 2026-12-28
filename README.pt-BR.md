@@ -58,6 +58,8 @@ para *The Legend of Zelda: Link's Awakening*.
 **Desempenho**
 - Qualquer taxa de quadros de 30 fps (como no Switch) até sem limite, na velocidade normal do jogo (versão 2.0.2 do jogo; 30 ou 60 fps nas anteriores)
 - Resolução de 25% da tela até 4x (1x = 1080p), além de Dinâmica e Nativa, ajustada à janela com o AMD FSR 1
+- A Dinâmica baixa a resolução só até onde a sua placa de vídeo precisa para segurar o limite de FPS, até um tamanho mínimo
+  que você escolhe. Funciona sozinha e como Modo do upscaling do DLSS, do FSR e do XeSS, também com a geração de quadros
 - Upscaling com AMD FSR 2 ou 3.1 (qualquer placa) ou NVIDIA DLSS (placas RTX), de AA nativo a Ultra desempenho. O DLSS
   precisa do `nvngx_dlss.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja
   [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux)). AMD FSR 4.1.2 opcional no Linux com um provedor FidelityFX fornecido
