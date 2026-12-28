@@ -64,7 +64,8 @@ typedef struct {
                          // RES_PCT (render_pct). From an older file 1..4 and RES_X15 too, N x the Switch's 1080p whatever
                          // Output resolution is, until a row is changed (RES_DYNAMIC: a word of the ini's only)
     int render_pct;      // RES_PCT: percent of Output resolution's width and height
-    bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
+    bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto". On a Steam
+                         // Deck Output resolution goes with the display then
     int upscaler;        // UPSCALE_*: how a lower internal resolution reaches the window (MetalFX: macOS, FSR 1: Windows)
     bool upscaler_auto;  // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
@@ -245,9 +246,11 @@ void settings_resolve_defaults(bool integrated);
 // auto (the release's file: applied at the first start), done (applied or declined: never touched again), none (the start
 // screen offers it once; started without one, a note in the game says where they are). The key missing: none with a line
 // of what it sets in the file (one from before the recommendation), else auto. "video_recommended_for": what was taken, and
-// for which display. On another one that one's take the place of whatever of it is still set.
+// for which display. On another one that one's take the place of whatever of it is still set. A Steam Deck gets its own
+// preset (VPROF_DECK), and nothing is noted for that: its Output resolution goes with the display by itself (res_auto).
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
-enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
+enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_DECK, VPROF_N };
+enum { DECK_NO = 0, DECK_LCD, DECK_OLED };
 enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS };  // (F1 > Upscaling's choices, several settings each)
 typedef struct {         // the PC, as the rules see it
     unsigned vendor;     // the GPU's PCI vendor
@@ -255,6 +258,7 @@ typedef struct {         // the PC, as the rules see it
     bool integrated;
     uint64_t vram;       // bytes
     int threads, ram_gb;
+    int deck;            // DECK_*: a Steam Deck, by its model (settings_video_recommend fills it in)
     int w, h, hz;        // the display, in pixels (0: not known, taken as 1920x1080 at 60 Hz)
     bool nvidia;         // NVIDIA's own Vulkan driver (not Mesa's NVK, nor DirectX 12)
     bool dlss;           // DLSS runs here right now, or will after a restart (device.c recommend_video)
@@ -281,6 +285,7 @@ extern VideoRec g_video_rec;
 const char *video_profile_name(int profile, bool pt);
 void settings_video_pick(const VideoPc *pc, VideoRec *r);  // the rules alone (tools/test_video_recommend.py)
 void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb filled in here
+void settings_video_display(int w, int h);    // the display's size now, in pixels: a Deck was docked or undocked while running
 bool settings_fullscreen_start(bool start_screen);  // the window is made full screen (false: Fullscreen is off, or waits for PLAY)
 bool settings_fullscreen_play(void);          // PLAY, or a start without the start screen: it waits no longer (saved). true: it did
 void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60
@@ -293,9 +298,16 @@ VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
 bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in full screen, not the words)
 bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
+bool settings_video_full(void);               // Fullscreen is on, or on a Steam Deck the window has the whole screen anyway
 bool settings_video_in_use(void);             // matches, Fullscreen, texture filtering and anti-aliasing too: F1's row
 void settings_video_answered(bool used);      // the player used them or kept their own (not saved)
 bool settings_video_unanswered(void);         // nobody was asked yet, and they aren't what is set
+// The Steam Deck's own settings (F1 > Graphics preset, and what a Deck starts with at its first start): settings.c
+bool settings_deck_model(void);    // this PC is a Steam Deck (LARECOMP_STEAM_DECK=0, 1 OLED, 2 LCD: test)
+void settings_deck_apply(void);    // into g_settings (not saved)
+bool settings_deck_matches(void);  // all of them are set
+void settings_deck_enter(void);    // the menu's preset row: applied, what they replace remembered ...
+void settings_deck_leave(void);    // ... and put back as the row moves on
 const char *settings_res_name(int res_mode);
 // The display's size in pixels and the sizes it reports (SDL_GetFullscreenDisplayModes), as often as they are looked at
 #define MAX_DISPLAY_MODES 256

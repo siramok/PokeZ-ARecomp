@@ -7,6 +7,7 @@
 
 #define TR UI_TR
 extern "C" void menu_fullscreen_apply(void);  // menu.mm
+extern "C" void launcher_drawdist_kick(void), launcher_popin_kick(void);  // launcher.mm: before 2.0.2 the distances are files
 extern "C" bool am_wants_handheld(void);  // runtime/services/am.c
 extern "C" void rt_launcher_log(const char *fmt, ...);  // runtime/launcher_log.c
 #ifndef __APPLE__
@@ -100,7 +101,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
         if (g_settings.up_dynamic) my_scale += TR(", Dynamic", ", Dinâmica");
         if (now.up == VUP_OFF && chosen != VUP_OFF) my_up = video_up_text(chosen, 100, true) + TR(" (not running)", " (não está rodando)");
         const char *const off_on[] = {TR("Off", "Desligado"), TR("On", "Ligado")};
-        row(TR("Fullscreen", "Tela cheia"), off_on[1], off_on[g_settings.fullscreen]);
+        row(TR("Fullscreen", "Tela cheia"), off_on[1], off_on[settings_video_full()]);
         row(TR("Output resolution", "Resolução de saída"), out_text(best), out_text(mine));
         row(TR("Render scale", "Escala de renderização"), scale, my_scale);
         row("Upscaling", video_up_text(r->up, r->share, true), my_up);
@@ -117,6 +118,9 @@ int video_window(float s, float font, bool asked, bool in_game) {
     if (r->share < 100)
         ImGui::TextUnformatted(TR("Upscaling draws the 3D world smaller and rebuilds a sharp picture from it.",
                                   "O Upscaling desenha o mundo 3D menor e reconstrói uma imagem nítida a partir dele."));
+    if (r->profile == VPROF_DECK)
+        ImGui::TextUnformatted(TR("It also sets the graphics options: the Steam Deck preset, measured on one.",
+                                  "Também ajusta as opções gráficas: a predefinição Steam Deck, medida em um."));
 #ifndef __APPLE__
     // (started without NGX: device.c recommend_video took DLSS by the card, its driver and the file)
     if (r->up == VUP_DLSS && !vk_dlaa_available())
@@ -157,6 +161,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
     if (pick == VIDEO_USED || pick == VIDEO_KEPT) {
         const bool full = g_settings.fullscreen;
         if (pick == VIDEO_USED) settings_video_apply_recommended();
+        if (pick == VIDEO_USED && r->profile == VPROF_DECK) launcher_drawdist_kick(), launcher_popin_kick();
         if (g_settings.fullscreen != full) menu_fullscreen_apply();
         rt_launcher_log("[%s] recommended video settings %s\n", asked ? "launcher" : "menu", pick == VIDEO_USED ? "applied" : "declined");
         settings_video_answered(pick == VIDEO_USED);

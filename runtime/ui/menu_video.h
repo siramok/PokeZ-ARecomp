@@ -162,7 +162,8 @@ static void row_resolution(bool in_game, bool la) {
     (void)la;
     enum { N = 64 };
     struct Size { int w, h; } e[N];  // (0 x 0: Native)
-    int sizes[62][2], ns = 0, nw = 0, nh = 0, n = 1, cur = 0;
+    int sizes[62][2], ns = 0, nw = 0, nh = 0, n = 1, cur = 0, def = 0;
+    const bool deck = settings_deck_model() && g_video_rec.profile == VPROF_DECK;  // (on a bigger screen its default isn't Native)
     const bool known = settings_native(&nw, &nh);
     double ww = 0, wh = 0;  // Native as shown
     if (in_game) video_native(&ww, &wh);
@@ -171,6 +172,7 @@ static void row_resolution(bool in_game, bool la) {
     e[0] = {0, 0};
     for (int i = 0; i < ns; i++) {
         if (sizes[i][0] == g_settings.res_w && sizes[i][1] == g_settings.res_h) cur = n;
+        if (deck && sizes[i][0] == g_video_rec.out_w && sizes[i][1] == g_video_rec.out_h) def = n;
         e[n++] = {sizes[i][0], sizes[i][1]};
     }
     char lb[N][64];
@@ -181,7 +183,7 @@ static void row_resolution(bool in_game, bool la) {
         else snprintf(lb[i], sizeof lb[i], "%s", TR("Native", "Nativa"));
         names[i] = lb[i];
     }
-    if (opt_choice(TR("Output resolution", "Resolução de saída"), &cur, names, n, 0,
+    if (opt_choice(TR("Output resolution", "Resolução de saída"), &cur, names, n, def,
                    TR("The size of the finished picture. Native is your display's own, and the sharpest. Smaller sizes your "
                       "display reports are enlarged by the Scaling filter: faster and blurrier. Your display's mode isn't "
                       "changed.\nCPU: none. GPU: high.",
@@ -442,20 +444,38 @@ static void preset_set(const VideoPreset *p) {
 }
 static void row_preset(bool in_game, bool la) {
     (void)in_game, (void)la;
-    enum { N = sizeof k_presets / sizeof *k_presets };
-    const char *names[] = {TR("Original (Switch)", "Original (Switch)"), TR("Medium", "Médio"), TR("High", "Alto"), "Ultra",
-                           TR("Custom", "Personalizado")};
+    enum { NP = sizeof k_presets / sizeof *k_presets, DECK = 1, N = NP + 1 };  // (DECK: its place in the row)
+    const char *all[] = {TR("Original (Switch)", "Original (Switch)"), TR("Medium", "Médio"), TR("High", "Alto"), "Ultra"};
+    // One more, after Original: the Steam Deck's (settings.c deck_values), all of them, the resolution and the frame limit
+    // too. On every PC, for other handhelds; only a Deck starts with it by itself.
+    const char *names[N + 1];
     const VideoPreset now = preset_now();
     int cur = N;
-    for (int i = 0; i < N; i++) if (!memcmp(&now, &k_presets[i], sizeof now)) cur = i;
-    if (opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, 0,
-                   TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. Each step up "
-                      "adds sharper shadows, more light and reflections, and a longer view. Custom: your own mix.\n\n"
-                      "It leaves Texture filtering, Textures, Reflection method, Anti-aliasing, Sharpening, Depth of field, Bloom and Vivid water as they are.\n"
-                      "Each step up costs FPS.",
-                      "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. Cada passo acima traz "
-                      "sombras mais nítidas, mais luz e reflexos, e uma visão mais longa. Personalizado: a sua própria mistura.\n\n"
-                      "Ela não mexe em Filtragem de texturas, Texturas, Método de reflexo, Anti-aliasing, Nitidez, Profundidade de campo, Bloom e Água vívida.\n"
-                      "Cada passo acima custa FPS.")) && cur < N)
-        preset_set(&k_presets[cur]);
+    for (int i = 0, at = 0; i < N; i++) {
+        if (i == DECK) { names[i] = "Steam Deck"; if (settings_deck_matches()) cur = i; continue; }
+        names[i] = all[at];
+        if (!memcmp(&now, &k_presets[at++], sizeof now)) cur = i;
+    }
+    names[N] = TR("Custom", "Personalizado");
+    const char *help = TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. From Medium to "
+                          "Ultra each step looks better and costs FPS. Custom: your own mix.\n\n"
+                          "Steam Deck: the best mix measured on one, and a good start for other handhelds. It also sets Output "
+                          "resolution Native (about 1280 x 720 for a Deck on a bigger screen), Render scale 100%, no upscaling, "
+                          "60 FPS (30 before game version 2.0.2), V-Sync On, Anti-aliasing and Texture filtering.\n\n"
+                          "No preset changes Textures, Sharpening, Depth of field, Bloom or Vivid water.",
+                          "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. De Médio a Ultra, cada "
+                          "passo fica mais bonito e custa FPS. Personalizado: a sua própria mistura.\n\n"
+                          "Steam Deck: a melhor mistura medida em um, e um bom começo para outros portáteis. Também ajusta a "
+                          "Resolução de saída Nativa (cerca de 1280 x 720 para um Deck em uma tela maior), a Escala de renderização em "
+                          "100%, sem upscaling, 60 FPS (30 antes da versão 2.0.2 do jogo), V-Sync ligado, Anti-aliasing e "
+                          "Filtragem de texturas.\n\n"
+                          "Nenhuma muda Texturas, Nitidez, Profundidade de campo, Bloom ou Água vívida.");
+    if (!opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, settings_deck_model() ? DECK : 0, help) || cur == N) return;
+    if (cur == DECK) {
+        settings_deck_enter();
+        launcher_drawdist_kick(), launcher_popin_kick();
+    } else {
+        settings_deck_leave();
+        preset_set(&k_presets[cur - (cur > DECK)]);
+    }
 }
