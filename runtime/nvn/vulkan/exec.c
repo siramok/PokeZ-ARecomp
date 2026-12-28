@@ -8231,7 +8231,7 @@ static uint32_t gfast_slots(const ShaderInfo *si) {
 // lists but for the order within one, which depends on the invocations' timing as it is.
 // Where copies are blended their order shows, and it must not change from frame to frame: a batch of more than 64 that
 // a draw blends gets one group and the game's loop, in a dispatch of its own ahead of the others' (cull_wide_dispatch;
-// up to 64 nothing changes). So does a new one until its draws have been seen without blending (cull_wide_draw). One
+// up to 64 nothing changes). So does a new one in its first frames, until its draws have been seen (cull_wide_draw). One
 // such batch of 104 copies used to take all of them back to the game's loop: the three shaders 1.9 ms a frame in a busy
 // street, 1.5 without that (Steam Deck).
 // LARECOMP_CULL_WIDE=0: the game's loop, =<n>: always n groups a batch (default: by the largest batch, CW_MAX at most).
@@ -8242,27 +8242,31 @@ static uint64_t cw_args;             // where they are
 // last drawn in with blending, and without (+1; 0: never)
 static uint32_t cw_blend[2][CW_ARGS], cw_plain[2][CW_ARGS];
 static uint32_t cw_mesh[CW_ARGS];    // whose they were: with another mesh in the place nothing is known yet
+static uint32_t cw_since[CW_ARGS];   // (a batch's first draw) the frame its mesh came to the place
 static int cw_last;                  // the culling whose draws come now
 enum { CW_PLAIN, CW_NEW, CW_BLENDED };
+#define CW_FRESH 8  // frames
 // b: the batch, n: how many draws it has. A mesh has two records, side by side, for even and odd frames; its first object's
-// number (word 1) tells it from the next one to get them. Some of its draws are only the camera's, others only the shadow maps':
-// one that neither has drawn, or none yet of the camera's, and it is new. (Not to the shadow maps' culling: in a picture of
-// depth alone no order shows)
+// number (word 1) tells it from the next one to get them. New: some draws of a mesh that has just come weren't seen yet. Only for
+// CW_FRESH frames: the game leaves out the draws of a detail level no copy has now, and all of a mesh out of sight, so waiting for
+// every draw kept such batches (680 copies in a busy street) in one group each for good, the camera's culling twice as long on an
+// RTX 4070. A blended draw that shows later is in the game's order from its second frame on.
+// Blended: until it has been drawn without for 600 frames, however long it was out of sight.
+// (The shadow maps' culling knows no new ones: in a picture of depth alone no order shows)
 static int cw_state(int culling, const uint32_t *b, uint32_t n, uint32_t frame) {
     const uint32_t mesh = (b[0] / 2 + 1) | b[1] << 11, first = b[2];
     if (first >= CW_ARGS || n > CW_ARGS - first) return CW_NEW;
-    bool known = true, seen = !n, blended = false;
+    bool known = true, blended = false;
     for (uint32_t i = first; i < first + n; i++) {
         if (cw_mesh[i] != mesh) {
-            cw_mesh[i] = mesh;
+            cw_mesh[i] = mesh, cw_since[i] = frame;
             for (int c = 0; c < 2; c++) cw_blend[c][i] = cw_plain[c][i] = 0;
         }
-        bool plain[2];
-        for (int c = 0; c < 2; c++) plain[c] = cw_plain[c][i] && frame + 1 - cw_plain[c][i] < 600;
-        known &= plain[0] || plain[1], seen |= plain[culling];
-        blended |= cw_blend[culling][i] && frame + 1 - cw_blend[culling][i] < 600;
+        known &= cw_plain[culling][i] != 0;
+        blended |= cw_blend[culling][i] && (int32_t)(cw_plain[culling][i] - cw_blend[culling][i]) < 600;
     }
-    return blended ? CW_BLENDED : (known && seen) || culling == 0 ? CW_PLAIN : CW_NEW;
+    if (blended) return CW_BLENDED;
+    return culling && !known && frame - cw_since[first] < CW_FRESH ? CW_NEW : CW_PLAIN;
 }
 int g_cull_wide = -2;  // (-1: by the largest batch)
 static int cull_wide(void) {
