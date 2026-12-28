@@ -434,7 +434,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert pictures(got) == pictures(fresh), (late, got, fresh)
 
     # Intel XeSS, which is never recommended. The .c looks at how F1 names it at each of these starts (xess_named). A yes leaves it
-    # on as the player set it, with their Output resolution. The rest is what a new player gets on this PC
+    # on as the player set it. The rest is what a new player gets on this PC, Output resolution Native too
     def with_xess(text, quality, dynamic=0):
         for key, value in [('upscaler', 'fsr1'), ('temporal_aa', 'xess'), ('xess_render', quality), ('resolution_dynamic', dynamic)]:
             text, n = re.subn(rf'^{key} = .*$', f'{key} = {value}', text, flags=re.M)
@@ -452,9 +452,8 @@ with tempfile.TemporaryDirectory() as directory:
                     rec, same, got, _ = start(text, any_rate, display=display, **pc)
                     assert rec == 1 and same == 0 and on(got, quality, dynamic), (pc, display, quality, rec, same)
                     got = start(text, any_rate, display=display, TEST_YES='1', **pc)[2]
-                    assert on(got, quality, dynamic) and got['render'].startswith('1280x720 100 '), (pc, display, quality, got)
-                    rest = {k for k in fresh if got[k] != fresh[k]} - {'upscaler', 'temporal_aa', 'xess_render', 'resolution_dynamic', 'video_recommended_for',
-                                                                      'resolution', 'output_resolution', 'render'}
+                    assert on(got, quality, dynamic) and got['render'].startswith('native 100 '), (pc, display, quality, got)
+                    rest = {k for k in fresh if got[k] != fresh[k]} - {'upscaler', 'temporal_aa', 'xess_render', 'resolution_dynamic', 'video_recommended_for'}
                     assert not rest, (pc, display, quality, rest, got, fresh)
     # ... and who chose it after a recommendation keeps it on another display, with its quality and the size: only the frame
     # limit and the filtering follow. Back on the first one too
@@ -475,7 +474,7 @@ with tempfile.TemporaryDirectory() as directory:
     for pc, here, there in [(dict(), laptop, (2560, 1440, 165)), (dict(LARECOMP_VIDEO_PROFILE='high'), fhd, (1366, 768, 60)),
                             (dict(LARECOMP_VIDEO_PROFILE='medium'), fhd, deck)]:
         there_too, taken = [start(release, display=d, **pc)[2]['video_recommended_for'].split()[1:] for d in (there, here)]
-        assert there_too == taken and len(taken) == 3, (pc, there_too, taken)
+        assert there_too == taken and len(taken) == 2, (pc, there_too, taken)
         taken_here = ini.read_text()
         for quality, dynamic in [(100, 0), (77, 0), (50, 0), (59, 1)]:
             for late in (1, -1):
@@ -484,7 +483,7 @@ with tempfile.TemporaryDirectory() as directory:
                     rec, same, got, _ = start(text, late, display=d, **pc)
                     text = ini.read_text()
                     assert rec == 2 and same == 2 and on(got, quality, dynamic), (pc, d, late, got)
-                    assert got['video_recommended_for'] == '%dx%d ' % d[:2] + ' '.join(taken) + ' 1', (pc, d, late, got)  # (1: the picture is theirs)
+                    assert got['video_recommended_for'] == '%dx%d ' % d[:2] + ' '.join(taken), (pc, d, late, got)
                 got = start(text, late, display=here, TEST_SCREEN='u', **pc)[2]
                 assert on(got, quality, dynamic), (pc, late, got)
 
