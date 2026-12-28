@@ -556,7 +556,10 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     // (vsync not known: only what is longer than a frame may be, at any rate)
     const double beat = waits ? g_refresh : interval;
     const bool beats = med > 1.5 * beat && fabs(med - round(med / beat) * beat) < 0.06 * beat;  // (frames that wait for the display)
-    const bool why = busy > DYN_WHY || (waits ? beats && avg_gpu > budget : avg_gpu > interval);
+    // Such frames come after two, three... refreshes, and one sooner only once the GPU's work fits in one less: while it doesn't, the GPU is
+    // the reason, and a smaller size shows no gain yet
+    const bool next = gpu && beats && avg_gpu > 0.95 * (round(med / beat) - 1) * beat;
+    const bool why = busy > DYN_WHY || (waits ? next && avg_gpu > budget : avg_gpu > interval);
     if (gpu) dyn_learn(G, avg_gpu, interval, now, late);
     // (a clock that follows the load doesn't leave a GPU like this for long)
     g_light = gpu && !late && g_dyn < 1 && busy > 0.5 && busy < 0.8 ? g_light + 1 : 0;
@@ -582,9 +585,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         const bool known = lean && !late;
         slow = by_frames ? late && why : known ? avg_gpu > DYN_FULL * interval : slow && !cpu;
     }
-    // Frames that wait for the display come after two, three... refreshes, and one sooner only once the GPU's work fits in one less: until
-    // then a smaller size shows no gain
-    const bool next = gpu && beats && avg_gpu > 0.95 * (round(med / beat) - 1) * beat;
+
     if (g_hold_dt == 0) {
         if (!late) g_fall_f = 0;
         else if (g_fall_f > g_dyn && dyn_calm(now) && avg_dt > DYN_VAIN * g_fall_dt && avg_dt < 1.1 * g_fall_dt &&
@@ -600,10 +601,11 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
             for (int i = 0; i <= dyn_size(g_dyn); i++) g_bad[i].at = 0;
             g_dyn_good = 0, g_down_hist = 0, g_down_fast_votes = 0;
         }
-        // (... until the frames take longer or less long, or the GPU is busier than it was)
+        // (... until the frames take longer or less long - with a GPU that isn't full, much less: the CPU's part swings - or the GPU is busier
+        // than it was)
         // (a larger size on trial that is as fast as the one before: a busier GPU is no reason)
         if (late && g_trial_f > 0 && g_trial_dt > 0 && avg_dt <= DYN_SLOWER * g_trial_dt) g_vain_busy = fmax(g_vain_busy, busy);
-        if (late && now < g_vain_until && avg_dt < 1.1 * g_vain_dt && avg_dt > 0.9 * g_vain_dt &&
+        if (late && now < g_vain_until && avg_dt < 1.1 * g_vain_dt && avg_dt > (busy > DYN_WHY ? 0.9 : 0.8) * g_vain_dt &&
             (!gpu || busy < g_vain_busy + (beats ? 0.2 : 0.06))) slow = false, cpu = true;
         // (the size that failed held for half a minute this time: forgotten)
         if (!late && now - fmax(g_dyn_last_raise, g_dyn_last_lower) > 30) for (int i = 0; i <= dyn_size(g_dyn); i++) g_bad[i].at = 0;

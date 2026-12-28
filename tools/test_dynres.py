@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 # Of each group: how many PCs may be too slow (under 93% of the best frame rate, with a smaller size left), restless (over 3
 # size changes a minute) or too small (over 0.17 under the largest size that is as fast). Measured: random 0, 1 and 48; both busy 0, 0 and 9
-ANY = {'random': (0, 4, 75), 'busy': (0, 0, 15), 'busy-unknown': (0, 0, 15)}
+ANY = {'random': (0, 4, 75), 'cpu-swings': (20, 8, 340), 'busy': (0, 0, 15), 'busy-unknown': (0, 0, 15)}
 
 
 def any_group(exe, env, group):

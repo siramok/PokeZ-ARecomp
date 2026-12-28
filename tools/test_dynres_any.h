@@ -1,5 +1,6 @@
 // Many PCs for tools/test_dynres.c, judged together: test_dynres.py runs `any <group> <number>` for each and counts.
 // random: any display, limit, vsync, GPU, CPU and upscaler, drawn from the number itself (the same PCs every time)
+// cpu-swings: the same PCs, with the CPU's part 10% longer and shorter in turn, every 13 s
 // busy, busy-unknown: vsync and a clock that follows its load until the GPU is 70, 72 ... 98% busy, or times that hold; with a refresh
 //   rate the app knows, and without
 // then-cpu: the GPU is the limit for a minute, then the CPU: how soon the full size is back
@@ -7,7 +8,7 @@
 typedef struct {
     double hz, limit, a, b, up, cpu;       // ms of the GPU's work at 1.00: fixed, with the area, the upscaler's; ms of the CPU's
     bool fifo, vrr, unknown, holds, no_timer, deck;
-    double util, drops, wob, from, noise;  // busy with a clock that follows; a clock that drops; the load's swing in 20 s; the first size
+    double util, drops, wob, from, noise, cpu_wob;  // busy with a clock that follows; a clock that drops; the load's swing in 20 s; the first size
     double a2, b2, cpu2;                   // (> 0: from 60 s on)
     double secs, count_from;
 } Any;
@@ -17,7 +18,7 @@ static double any_u(void) { any_rng = any_rng * 1664525u + 1013904223u; return (
 
 static bool any_pc(const char *group, int i, Any *p) {
     *p = (Any){.hz = 60, .util = 0.88, .wob = 0.03, .from = 1, .noise = 0.02, .secs = 600, .count_from = 300};
-    if (!strcmp(group, "random")) {
+    if (!strcmp(group, "random") || !strcmp(group, "cpu-swings")) {
         if (i >= 1500) return false;
         any_rng = 20261227u + 7919u * (unsigned)i;
         for (int k = 0; k < 8; k++) any_u();
@@ -29,7 +30,7 @@ static bool any_pc(const char *group, int i, Any *p) {
         p->fifo = ANY_OF(0, 1) > 0, p->vrr = ANY_OF(0, 1) > 0 && p->fifo;
         const int mode = (int)ANY_OF(0, 1, 2);
         p->holds = mode != 1, p->util = ANY_OF(0.88, 0.8, 0.72), p->drops = ANY_OF(0.15, 0.35) * (mode == 2);
-        p->wob = ANY_OF(0.03, 0.08), p->from = ANY_OF(1, 1, 0.4);
+        p->wob = ANY_OF(0.03, 0.08), p->from = ANY_OF(1, 1, 0.4), p->cpu_wob = group[0] == 'c' ? 0.1 : 0;
         return true;
     }
     if (!strcmp(group, "busy") || !strcmp(group, "busy-unknown")) {
@@ -61,9 +62,13 @@ static bool any_pc(const char *group, int i, Any *p) {
 // Frames a second at a fixed size, at best
 static double any_fps(const Any *p, double f) {
     const double R = 1000 / p->hz, g = (p->a + p->b * f * f) * (1 + 0.6 * p->wob) + p->up;
-    double q = fmax(g / 0.97, fmax(p->cpu, p->limit > 0 ? 1000 / p->limit : 0));
-    if (p->fifo) q = p->vrr ? fmax(R, q) : fmax(R, ceil(q / R - 0.02) * R);
-    return fmin(1000 / q, fmin(p->limit > 0 ? p->limit : 999, p->hz));
+    double time = 0;
+    for (int i = 0; i < 16; i++) {  // (through the swing of the CPU's part)
+        double q = fmax(g / 0.97, fmax(p->cpu * (1 + p->cpu_wob * sin(i * 6.2832 / 16)), p->limit > 0 ? 1000 / p->limit : 0));
+        if (p->fifo) q = p->vrr ? fmax(R, q) : fmax(R, ceil(q / R - 0.02) * R);
+        time += q / 16;
+    }
+    return fmin(1000 / time, fmin(p->limit > 0 ? p->limit : 999, p->hz));
 }
 
 // Prints: size and frames a second on average, changes a minute, the last size, s until the full size was back (-1: never), the largest
@@ -91,7 +96,7 @@ static int any_run(const char *group, int number) {
         if (f != last) changes += last >= 0 && now > p.count_from, last = f;
         if (second && back < 0 && f > 0.99) back = now - 60;
         const double load = (1 + p.wob * sin(now * 6.2832 / 20)) * (1 - p.noise + 2 * p.noise * rnd()), g = (a + b * f * f) * load + p.up;
-        double q = fmax(fmax(g / 0.97, cpu * (0.97 + 0.06 * rnd())), p.limit > 0 ? 1000 / p.limit : 0);
+        double q = fmax(fmax(g / 0.97, cpu * (1 + p.cpu_wob * sin(now * 6.2832 / 13)) * (0.97 + 0.06 * rnd())), p.limit > 0 ? 1000 / p.limit : 0);
         if (p.fifo) q = p.vrr ? fmax(q, R) : fmax(R, ceil((now * 1000 + q) / R - 0.02) * R - now * 1000);
         double slower = p.holds ? 1 : fmin(3, fmax(1, p.util * q / g));
         if (p.drops > 0) slower = fmin(1 / (1 - p.drops), fmax(1, 0.9 * q / g));
