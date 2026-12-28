@@ -51,6 +51,10 @@ def any_pcs(exe, env):
     # the GPU was the reason for late frames, now the CPU is: the full size again within two minutes, and it stays
     for v, text in any_group(exe, env, 'then-cpu'):
         check(0 <= v[4] <= 120 and v[0] > 0.95 and v[2] <= 2, f'then the CPU is the limit: full size after {v[4]:.0f} s, {v[2]:.1f} a minute ({text})')
+    # the CPU was the limit for minutes, now the GPU is: as fast as it gets within two minutes
+    pcs = any_group(exe, env, 'then-gpu')
+    slow = [p for p in pcs if p[0][1] < 0.93 * p[0][6] and p[0][0] > 0.35]
+    check(pcs and len(slow) <= 1, f'then the GPU is the limit: {len(slow)} of {len(pcs)} PCs still slow two minutes later (at most 1)')
     for v, text in any_group(exe, env, 'after-cpu'):
         check(v[0] > v[5] - 0.17 and v[1] >= 59, f'after the CPU, a clock that follows: size {v[0]:.2f} (best {v[5]:.2f}), {v[1]:.0f} fps ({text})')
     for v, text in any_group(exe, env, 'lowest'):

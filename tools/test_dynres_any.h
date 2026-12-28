@@ -4,7 +4,8 @@
 // busy, busy-unknown: vsync and a clock that follows its load until the GPU is 70, 72 ... 98% busy, or times that hold; with a refresh
 //   rate the app knows, and without
 // then-cpu: the GPU is the limit for a minute, then the CPU: how soon the full size is back
-// after-cpu: the CPU is the limit for 200 s, then the GPU, with vsync and a clock that follows
+// then-gpu: the CPU is the limit for 5, 10 or 15 minutes, then the GPU: how many are still slow two minutes later
+// after-cpu: the same for 200 s, with vsync and a clock that follows
 // lowest: a lowest size between two steps (35 %, 85 %), and a step above it that doesn't fit
 // tried: vsync, a clock that follows, and a next step that doesn't fit: how long the frames are late for the tries
 // no-timer: a GPU whose times can't be read
@@ -51,6 +52,18 @@ static bool any_pc(const char *group, int i, Any *p) {
         if (i >= 5) return false;
         p->hz = i == 0 ? 90 : i == 3 ? 60 : 144, p->limit = 60, p->a = 3, p->b = 25, p->a2 = 2, p->b2 = 10, p->cpu2 = 20;
         p->deck = i == 0, p->fifo = i == 3, p->holds = i == 2 || i == 4, p->drops = i == 4 ? 0.35 : 0;
+        return true;
+    }
+    if (!strcmp(group, "then-gpu")) {
+        if (i >= 300) return false;
+        any_rng = 1227u + 7919u * (unsigned)i;
+        for (int k = 0; k < 8; k++) any_u();
+        p->hz = ANY_OF(60, 60, 90, 120, 144), p->limit = ANY_OF(30, 45, 60, 60);
+        const double T = 1000 / p->limit, all = T * (1.08 + 0.5 * any_u()), before = ANY_OF(0.3, 0.6, 0.9);
+        p->a2 = 0.2 * all, p->b2 = 0.8 * all, p->a = p->a2 * before, p->b = p->b2 * before;
+        p->cpu = T * (1.1 + 0.5 * any_u()), p->cpu2 = 0.3 * T;
+        p->fifo = ANY_OF(0, 1, 1) > 0, p->vrr = ANY_OF(0, 0, 1) > 0 && p->fifo, p->holds = ANY_OF(0, 1) > 0;
+        p->at = ANY_OF(300, 600, 900), p->count_from = p->at + 120, p->secs = p->at + 300;
         return true;
     }
     if (!strcmp(group, "after-cpu")) {
