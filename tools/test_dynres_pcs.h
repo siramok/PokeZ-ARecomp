@@ -46,8 +46,9 @@
         // --- a desktop card that lowers its clock a little (drops)
         {.name = "limit 60 on a desktop card at 9 ms", .a = 2, .b = 7, .hz = 165, .limit = 60, .holds = 1, .drops = 0.35, .secs = 120, .lowest = 1, .fps_min = 59, .steps = 0},
         {.name = "limit 60 on a desktop card at 12 ms", .a = 2, .b = 10, .hz = 165, .limit = 60, .holds = 1, .drops = 0.35, .wobble = 0.1, .secs = 240, .lowest = 0.99, .fps_min = 59, .steps = 0},
-        // CHANGED from "the mean of 240 s at least 0.9" with a clock 35% down, which a slow way back up can't reach: a clock 20% down (an
-        // RTX 4070 at 40% load: 21 to 23%) keeps that mean; at 35%, more than any measured, it has to be at the full size after 10 min
+        // CHANGED from "the mean of 240 s at least 0.9" with a clock 35% down, which a slow way back up can't reach: a clock 20% down keeps
+        // that mean; at 35% it has to be at the full size after 10 min. (Both are assumed. An RTX 4070 was seen 15% down for a moment, 2385 of 2805
+        // MHz, and not at all in a run at 39% load)
         {.name = "limit 60 on a desktop card at 12 ms, from 0.40", .a = 2, .b = 10, .hz = 165, .limit = 60, .holds = 1, .drops = 0.2, .from = 0.4, .secs = 240, .lowest = 0.9, .fps_min = 59, .steps = 3},
         {.name = "limit 60 on a desktop card at 12 ms, from 0.40, clock far down", .a = 2, .b = 10, .hz = 165, .limit = 60, .holds = 1, .drops = 0.35, .from = 0.4, .secs = 600, .lowest = 0.75, .end = 1, .fps_min = 59, .steps = 1},
         {.name = "limit 60 on a desktop card, a heavy scene from 30 s to 60 s", .a = 2, .b = 10, .hz = 165, .limit = 60, .holds = 1, .drops = 0.35, .heavy_at = 30, .heavy = 1.8, .heavy_until = 60, .secs = 180, .lowest = 0.87, .fps_min = 58, .steps = 4},
