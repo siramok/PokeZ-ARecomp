@@ -57,7 +57,8 @@ para *The Legend of Zelda: Link's Awakening*.
 
 **Desempenho**
 - Qualquer taxa de quadros de 30 fps (como no Switch) até sem limite, na velocidade normal do jogo (versão 2.0.2 do jogo; 30 ou 60 fps nas anteriores)
-- Resolução de 25% da tela até 4x (1x = 1080p), além de Dinâmica e Nativa, ajustada à janela com o AMD FSR 1
+- Resolução de saída: a da sua tela ou um tamanho menor que ela informa, e Escala de renderização de 50% a 200% dela
+  (com upscaling: o que o upscaling entrega), ajustada à janela com o AMD FSR 1
 - A Dinâmica baixa a resolução só até onde a sua placa de vídeo precisa para segurar o limite de FPS, até um tamanho mínimo
   que você escolhe. Funciona sozinha e como Modo do upscaling do DLSS, do FSR e do XeSS, também com a geração de quadros
 - Upscaling com AMD FSR 2 ou 3.1 (qualquer placa) ou NVIDIA DLSS (placas RTX), de AA nativo a Ultra desempenho. O DLSS
@@ -73,12 +74,13 @@ para *The Legend of Zelda: Link's Awakening*.
   `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja
   [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
-- Opção de ritmo dos quadros (Suave / Padrão) para telas em que o fps parece irregular
+- V-Sync (Desligado / Ligado / Rápido, os que a sua placa de vídeo oferece); experimente Ligado se o fps parecer irregular
 - API gráfica (Windows): Vulkan, ou DirectX 12 para placas AMD cujo driver Vulkan trava o jogo (veja
   [DirectX 12](#directx-12))
 
 **Tela**
-- Imagem mais larga ou mais alta sem esticar: Auto preenche a sua tela (32:9 também), ou escolha 4:3, 16:10, 16:9 ou 21:9, com um HUD
+- Imagem mais larga ou mais alta sem esticar: Auto preenche a sua tela (32:9 também), ou escolha 4:3, 16:10, 16:9 ou 21:9 (as que a sua tela
+  tem um tamanho), com um HUD
   que pode ir até as bordas
 - Campo de visão de 60° a 110° (o do jogo é 66°)
 - As fotos tiradas no modo de foto do jogo são salvas como arquivos PNG em `screenshots/`
@@ -265,15 +267,15 @@ GAME=1 JOBS=3 tools/za/build-linux.sh         # compila o código do jogo: cerca
 build/linux/x86_64/za/lasrecomp extracted --play
 ```
 
-Numa GPU integrada, baixe a **Resolução** no menu F1 para o jogo rodar mais liso. Mais detalhes, outras opções e
+Numa GPU integrada, baixe a **Escala de renderização** no menu F1 para o jogo rodar mais liso. Mais detalhes, outras opções e
 problemas conhecidos: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x86-64).
 
 ## Controles
 
-Aperte **F1** no jogo (ou abra **Configurações** na tela inicial) para o menu de configurações: fps, resolução,
+Aperte **F1** no jogo (ou abra **Configurações** na tela inicial) para o menu de configurações: fps, escala de renderização,
 opções gráficas, controles, ícones dos botões e mais. As configurações são salvas na hora no `larecomp.ini`.
 
-Na primeira vez que abre, o ZA Recomp escolhe a resolução, o upscaling e o limite de quadros para o seu PC (pela placa de vídeo, CPU, RAM e tela); quem
+Na primeira vez que abre, o ZA Recomp escolhe a escala de renderização, o upscaling e o limite de quadros para o seu PC (pela placa de vídeo, CPU, RAM e tela); quem
 vem de uma versão anterior recebe uma pergunta única na tela inicial. O **Limite de quadros** é
 só um limite: quando o PC faz menos quadros, o jogo continua na velocidade normal (de 30 fps para cima).
 
@@ -434,7 +436,7 @@ renderizador no driver **DirectX 12** da placa, o que ajuda quando o driver Vulk
   era ligado. O renderizador agora ativa o recurso promovido `VK_EXT_extended_dynamic_state` em dispositivos RADV 1.3,
   o que faz o RADV inicializar o cache. Mesa 26.2.6 (estável) e o mesa-git atual funcionam; não é preciso voltar para
   o driver estável. Veja [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Fps baixo**: diminua a Resolução ou ponha em Dinâmica, e desligue os recursos gráficos opcionais.
+- **Fps baixo**: diminua a Escala de renderização ou ligue a Resolução dinâmica, e desligue os recursos gráficos opcionais.
 - **Relatar um bug**: [abra uma issue](https://github.com/Hexveil404/PokeZ-ARecomp/issues) com a sua GPU, a versão do
   driver, a versão do jogo e o `logs/play.log`.
 

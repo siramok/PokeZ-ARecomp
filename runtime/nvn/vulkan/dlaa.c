@@ -529,6 +529,7 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
 }
 
 extern unsigned vk_taa_settings_key(void);
+extern double vk_taa_top_share(void);  // (exec.c)
 extern bool vk_upscale_fail_test(void);
 extern uint64_t vk_frame_counter(void);
 
@@ -764,7 +765,7 @@ int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) {
     reap();
     // (Dynamic: the depth's and motion's size changes from frame to frame, within images that stay. NVIDIA's guide: a fixed
     // internal size, about the middle of what is drawn, that changes with F1's settings only)
-    const double mid = f->dynamic ? (1 + output_scale_lowest(f->h, true, g_settings.dyn_lowest)) / 2 : 1;
+    const double mid = f->dynamic ? (vk_taa_top_share() + output_scale_lowest(f->h, true, g_settings.dyn_lowest)) / 2 : 1;
     const uint32_t rw = f->dynamic ? (uint32_t)(f->w * mid) & ~1u : f->rw, rh = f->dynamic ? (uint32_t)(f->h * mid) & ~1u : f->rh;
     if (G.feat && (G.w != f->w || G.h != f->h || G.rw != rw || G.rh != rh || G.moving != f->dynamic)) retire_handle(G.feat, G.used), G.feat = NULL;
     bool first = !G.feat || f->reset || G.at + 1 != f->frame;

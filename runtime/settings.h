@@ -11,6 +11,7 @@
 static inline int hud_width_for(int setting, float wide) {
     return setting != HUD_WIDTH_AUTO ? setting : wide < 0.99f ? 100 : 0;
 }
+enum { VSYNC_FAST, VSYNC_ON, VSYNC_OFF };  // (mailbox, fifo, immediate presents; Fast is the default)
 enum { ASPECT_AUTO = 0, ASPECT_ORIGINAL = 1, ASPECT_4_3 = 2, ASPECT_16_10 = 3, ASPECT_21_9 = 4 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13,
        RES_PCT = 14 /* render_pct */ };
@@ -65,11 +66,10 @@ typedef struct {
     // F1 > Resolution and Render scale: the size drawn is the one times the other
     int res_w, res_h;    // Resolution: a smaller size the display reports, 0 x 0: Native. Kept while this display or shape
                          // doesn't have it (Native then: settings_res_box)
-    int res_mode;        // Render scale: RES_MATCH (100%), RES_Q75/50/25, RES_PCT (render_pct), RES_DYNAMIC. From an older
-                         // file 1..4 and RES_X15 too, N x the Switch's 1080p whatever Resolution is, until a row is changed
-    int render_pct;      // RES_PCT: percent of Resolution's width and height
-    int out_mode;        // RES_MATCH, 1..4, RES_X15: the size DLSS / FSR rebuild the picture at, in place of res_mode while one
-                         // of them does (F1 Output resolution)
+    int res_mode;        // Render scale, the one size, with upscaling and without: RES_MATCH (100%), RES_Q75/50/25,
+                         // RES_PCT (render_pct). From an older file 1..4 and RES_X15 too, N x the Switch's 1080p whatever
+                         // Output resolution is, until a row is changed (RES_DYNAMIC: a word of the ini's only)
+    int render_pct;      // RES_PCT: percent of Output resolution's width and height
     bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     int upscaler;        // UPSCALE_*: how a lower internal resolution reaches the window (MetalFX: macOS, FSR 1: Windows)
     bool upscaler_auto;  // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
@@ -82,8 +82,10 @@ typedef struct {
                          // 67 Quality, 58 Balanced, 50 Performance, 33 Ultra Performance); DLSS replaces the temporal AA
     int xess_render;     // Temporal AA Intel XeSS: the same for it, 33-100, by its modes' names (vulkan/xess_rules.h; F1: 100 Native Anti-Aliasing,
                          // 77 Ultra Quality Plus, 67 Ultra Quality, 59 Quality, 50 Balanced, 43 Performance, 33 Ultra Performance)
-    bool up_dynamic;     // F1 > Upscaling quality, Dynamic: the scene's share follows the load (nvn/output_scale.c) in place of the three above
-    int dyn_lowest;      // Dynamic, with and without upscaling: the least share of the full size per side in percent, 33-100; 0: Auto
+    bool up_dynamic;     // F1 > Dynamic resolution (nvn/output_scale.c): the size follows the load, from Render scale's (with
+                         // upscaling: its quality's) down to dyn_lowest. ini: resolution_dynamic; without upscaling
+                         // `resolution = dynamic` says it
+    int dyn_lowest;      // ... the least it goes down to, percent of Resolution per side, 33-100; 0: Auto
                          // (nvn/output_scale.c output_scale_lowest)
     int dlss_model;      // DLSS's and DLAA's model, NVIDIA's render preset: 0 the one DLSS picks for the mode, 6 F (DLSS 3), 11 K
                          // (DLSS 4), 12 L, 13 M (DLSS 4.5); ini: auto / f / k / l / m
@@ -104,7 +106,7 @@ typedef struct {
     bool hdr;            // HDR output when Windows has the display in HDR mode (vulkan/device.c, exec.c vk_hdr_encode)
     int hdr_peak;        // HDR: the brightest highlights, nits
     int hdr_paper;       // HDR: white in the HUD and menus, and the scene below its highlights, nits ("paper white")
-    bool present_fifo;   // Frame pacing Smooth: FIFO presents, each frame shown on its own refresh (vulkan/device.c present_mode)
+    int vsync;           // F1 > Display > V-Sync, VSYNC_* (vulkan/present_rules.h); the ini's present_mode
     int frame_generation; // vulkan/framegen.c: 0 off, 2 .. 4: frames shown for each of the game's
     int fg_engine;       // ... and what makes them, FG_ENGINE_*
     int reflex;          // NVIDIA Reflex (vulkan/reflex.c): 0 off, 1 on, 2 on + boost
@@ -271,7 +273,6 @@ typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
     int size, up, share; // as in VideoChoice
-    int res_mode;        // RES_*: the size without upscaling (the same as size, unless it draws the world smaller)
     int fps;             // the frame limit
     int fps_any;         // ... with a game version that runs at any rate (settings_video_game)
     bool aniso16;
@@ -304,8 +305,18 @@ int settings_res_sizes(int w, int h, int (*out)[2], int most);
 // The chosen Resolution, if this display and shape have it, in a picture whose Native is w x h; else false (Native)
 bool settings_res_box(double w, double h, int *bw, int *bh);
 bool settings_native(int *w, int *h);  // Native on this display (false: not known)
+// F1 > Aspect ratio lists it: Auto, or the display reports a size of that shape (all of them: it reports nothing)
+bool settings_aspect_offered(int aspect);
+// ... the row's ratios (ASPECT_*, in its order), the one in use among them however it got there; returns how many
+int settings_aspect_rows(int out[5], int *cur);
+// DLSS, or FSR / XeSS drawing smaller, is what the settings ask for
+bool settings_temporal_upscaling(void);
+// Once, as soon as it is known whether DLSS runs (nvn/vulkan/device.c): an older file with DLSS chosen gets its one size
+void settings_dlss_known(bool runs);
 // The most lines a 3x or 4x of an older file comes to: 200% of the display's picture (0: the display is not known)
 int settings_res_most_lines(void);
+// The lines an older file's N x (1..4, RES_X15) is drawn at; up: with upscaling
+int settings_fixed_lines(int mode, bool up, bool handheld);
 int settings_render_pct(int mode);  // Render scale's percent for RES_MATCH, RES_Q*, RES_PCT (else 100)
 void settings_render_set(int pct);  // ... and the other way (never "auto" again)
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default

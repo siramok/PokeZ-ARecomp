@@ -1,9 +1,11 @@
 // runtime/settings.c's Resolution and Render scale with runtime/nvn/output_scale.c, for tools/test_resolution.py. No game
 // files or player settings are used.
-//   table     reads cases, a line each: <display w> <h> <aspect> <resolution> <output_resolution> <share %> <upscaling>
-//             <handheld> <integrated>, and writes the finished picture's size and the 3D world's
-//   run       reads the settings file (LARECOMP_SETTINGS), then commands: display <w> <h> [<w>x<h>...], aspect <ASPECT_*>,
-//             res <w> <h>, scale <percent>, sizes, draw, deck, recommend, save
+//   table     reads the settings file (LARECOMP_SETTINGS), then cases, a line each: <display w> <h> <ASPECT_*> <share %>
+//             <upscaling> <handheld> <integrated> [<window w> <window h>]; writes the finished picture's size (with
+//             upscaling, the upscaler's output), the 3D world's and Dynamic (0 / 1)
+//   run       reads the settings file, then commands: display <w> <h> [<w>x<h>...], aspect <ASPECT_*>, res <w> <h>,
+//             scale <percent>, upscale <UPSCALE_*> <TAA_*> <quality %> <dynamic>, known, sizes, ratios, draw, state, deck,
+//             recommend, save
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,17 +33,23 @@ bool devtools_view(double dw, double dh, double *x, double *y, double *w, double
 static int s_share = 100;
 bool vk_taa_upscaling(void) { return s_share < 100; }
 
-static int mode_of(const char *v) {
-    return !strcmp(v, "1.5x") ? RES_X15 : !strcmp(v, "dynamic") ? RES_DYNAMIC : !strcmp(v, "75%") ? RES_Q75 :
-           !strcmp(v, "50%") ? RES_Q50 : !strcmp(v, "25%") ? RES_Q25 : v[0] >= '1' && v[0] <= '4' ? v[0] - '0' : RES_MATCH;
+// (exec.c: what the settings ask of an upscaler that runs; s_running false: one whose library or card is missing)
+static bool s_running = true;
+static int quality(void) {
+    return g_settings.upscaler == UPSCALE_DLSS && s_running ? g_settings.dlss_render : g_settings.taa == TAA_XESS ? g_settings.xess_render : g_settings.taa_render;
 }
+bool vk_dlss_there(void) { return !getenv("TEST_NOFILE"); }  // (NVIDIA's library, as settings_load sees it)
+// (FSR or XeSS behind a DLSS that isn't running runs in its place)
+static bool upscales(void) { return (s_running && g_settings.upscaler == UPSCALE_DLSS) || settings_temporal_upscaling(); }
+static bool s_stopped;  // (exec.c vk_taa_up_stopped: off after errors)
+bool vk_taa_up_stopped(void) { return s_stopped; }
 
 static void drawn(int w, int h) {
     OutScale o;
     output_scale(w, h, g_settings.aspect == ASPECT_AUTO ? w >= h : g_settings.aspect != ASPECT_ORIGINAL, 1, -1, -1, &o);  // (widescreen.c)
     double ow, oh;
     output_scale_size(&ow, &oh);
-    printf("%.0f %.0f %.0f %.0f\n", ow, oh, ow * s_share / 100, oh * s_share / 100);
+    printf("%.0f %.0f %.0f %.0f", ow, oh, ow * s_share / 100, oh * s_share / 100);
 }
 
 static void run(void) {
@@ -68,7 +76,38 @@ static void run(void) {
             const int n = settings_res_sizes(w, h, list, 64);
             for (int i = 0; i < n; i++) printf(" %dx%d", list[i][0], list[i][1]);
             printf("\n");
-        } else if (!strcmp(cmd, "draw")) drawn(dw, dh);
+        } else if (!strcmp(cmd, "norun")) s_running = false;
+        else if (!strcmp(cmd, "known")) settings_dlss_known(s_running);
+        else if (!strcmp(cmd, "stop")) s_stopped = true;
+        else if (!strcmp(cmd, "lines")) {  // (a fixed size: <mode> <upscaling> <handheld>)
+            int hand;
+            assert(sscanf(line + 5, "%d %*d %d", &a, &hand) == 2);
+            printf("%d\n", settings_fixed_lines(a, b != 0, hand != 0));
+        }
+        else if (!strcmp(cmd, "upscale")) {
+            int upscaler, taa, share, dynamic;
+            assert(sscanf(line + 7, "%d %d %d %d", &upscaler, &taa, &share, &dynamic) == 4);
+            g_settings.upscaler = upscaler, g_settings.taa = taa, g_settings.up_dynamic = dynamic;
+            g_settings.taa_render = g_settings.dlss_render = g_settings.xess_render = share;
+        }
+        else if (!strcmp(cmd, "window")) dw = a, dh = b;
+        else if (!strcmp(cmd, "list")) {  // (F1 > Output resolution in a window: the sizes for the picture drawn)
+            int list[64][2];
+            const int n = settings_res_sizes(dw, dh, list, 64);
+            for (int i = 0; i < n; i++) printf("%s%dx%d", i ? " " : "", list[i][0], list[i][1]);
+            printf("\n");
+        } else if (!strcmp(cmd, "draw")) s_share = upscales() ? (quality() < 100 ? quality() : 99) : 100, drawn(dw, dh), printf("\n");
+        else if (!strcmp(cmd, "dyn"))  // (Dynamic resolution acts)
+            printf("%d\n", g_settings.up_dynamic);
+        else if (!strcmp(cmd, "ratios")) {
+            static const char *const name[] = {"auto", "16:9", "4:3", "16:10", "21:9"};  // (ASPECT_*)
+            int order[5], cur;
+            const int n = settings_aspect_rows(order, &cur);
+            for (int i = 0; i < n; i++) printf("%s%s%s", i ? " " : "", i == cur ? "*" : "", name[order[i]]);
+            printf("\n");
+        } else if (!strcmp(cmd, "state"))  // (Dynamic, the upscaling qualities, Render scale)
+            printf("%d %d %d %d %s %dx%d\n", g_settings.up_dynamic, g_settings.taa_render, g_settings.dlss_render, g_settings.xess_render,
+                   settings_res_name(g_settings.res_mode), g_settings.res_w, g_settings.res_h);
         else if (!strcmp(cmd, "save")) settings_save();
         else if (!strcmp(cmd, "recommend")) {
             const VideoPc pc = {.vendor = 0x10de, .gpu = "NVIDIA GeForce GTX 1660", .vram = 6ull << 30, .w = dw, .h = dh, .hz = 60};
@@ -86,15 +125,18 @@ static void run(void) {
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "run")) { run(); return 0; }
     assert(argc == 2 && !strcmp(argv[1], "table"));
-    char line[256], res[16], out[16];
+    settings_load();
+    char line[256];
     while (fgets(line, sizeof line, stdin)) {
-        int dw, dh, aspect, share, up, hand, igpu;
-        assert(sscanf(line, "%d %d %d %15s %15s %d %d %d %d", &dw, &dh, &aspect, res, out, &share, &up, &hand, &igpu) == 9);
-        g_settings.aspect = aspect, g_settings.res_mode = mode_of(res), g_settings.out_mode = mode_of(out);
-        s_share = up ? share : 100, s_handheld = hand, g_gpu_integrated = igpu, g_present_crop[3] = hand ? 720 : 1080;
-        g_settings.res_w = g_settings.res_h = 0;
+        int dw, dh, aspect, share, up, hand, igpu, ww = 0, wh = 0;
+        assert(sscanf(line, "%d %d %d %d %d %d %d %d %d", &dw, &dh, &aspect, &share, &up, &hand, &igpu, &ww, &wh) >= 7);
+        g_settings.aspect = aspect;
+        s_running = up;
+        settings_dlss_known(s_running);  // (once: the first case's)
+        s_share = upscales() ? (share < 100 ? share : 99) : 100, s_handheld = hand, g_gpu_integrated = igpu, g_present_crop[3] = hand ? 720 : 1080;
         settings_display(dw, dh, NULL, 0);
-        drawn(dw, dh);
+        drawn(ww ? ww : dw, wh ? wh : dh);
+        printf(" %d\n", g_settings.up_dynamic);
     }
     return 0;
 }

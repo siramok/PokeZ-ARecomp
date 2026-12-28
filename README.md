@@ -59,9 +59,10 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 
 **Performance**
 - Any frame rate from 30 fps (as on the Switch) to uncapped, at the game's normal speed (game version 2.0.2; 30 or 60 fps on older ones)
-- Resolution from 25% of your display up to 4x (1x = 1080p), plus Dynamic and Native, scaled to the window with AMD FSR 1
+- Output resolution: your display's own or a smaller size it reports, and Render scale from 50% to 200% of it (with upscaling: what the upscaler puts out), scaled to the
+  window with AMD FSR 1
 - Dynamic lowers the resolution only as far as your graphics card needs to hold the FPS limit, down to a lowest size you
-  choose. It works on its own and as the Upscaling quality of DLSS, FSR and XeSS, also with frame generation
+  choose. It works on its own and as the Upscaling mode of DLSS, FSR and XeSS, also with frame generation
 - Upscaling with AMD FSR 2 or 3.1 (any card) or NVIDIA DLSS (RTX cards), from Native AA to Ultra Performance. DLSS needs
   NVIDIA's `nvngx_dlss.dll` (not included) next to `lasrecomp.exe` (Linux: see
   [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux)). Optional AMD FSR 4.1.2 on Linux with a user-supplied FidelityFX provider (RDNA4; see
@@ -73,12 +74,13 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
   card, Vulkan). On NVIDIA RTX 40 cards and newer, DLSS can make them: put NVIDIA's `nvngx_dlssg.dll` (not included) next
   to `lasrecomp.exe` (Linux: see [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
-- Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
+- V-Sync (Off / On / Fast, those your graphics card offers); try On if the frame rate looks uneven
 - Graphics API (Windows): Vulkan, or DirectX 12 for AMD cards whose Vulkan driver crashes the game (see
   [DirectX 12](#directx-12))
 
 **Screen**
-- Wide and tall pictures without stretching: Auto fills your display (32:9 too), or choose 4:3, 16:10, 16:9 or 21:9, with a
+- Wide and tall pictures without stretching: Auto fills your display (32:9 too), or choose 4:3, 16:10, 16:9 or 21:9 (those your display
+  has a size for), with a
   HUD that can move out to the edges
 - Field of view from 60° to 110° (the game's is 66°)
 - Photos taken in the game's photo mode are saved as PNG files in `screenshots/`
@@ -264,15 +266,15 @@ GAME=1 JOBS=3 tools/za/build-linux.sh         # compiles the game code: about 20
 build/linux/x86_64/za/lasrecomp extracted --play
 ```
 
-On an integrated GPU, lower **Resolution** in the F1 menu for a smoother frame rate. More details, other options and
+On an integrated GPU, lower **Render scale** in the F1 menu for a smoother frame rate. More details, other options and
 known problems: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x86-64).
 
 ## Controls
 
-Press **F1** in game (or open **Settings** on the start screen) for the settings menu: frame rate, resolution,
+Press **F1** in game (or open **Settings** on the start screen) for the settings menu: frame rate, render scale,
 graphics options, controls, button icons and more. Settings are saved immediately to `larecomp.ini`.
 
-On its first start, ZA Recomp picks the resolution, upscaling and frame limit for your PC (from your GPU, CPU, RAM and display); an
+On its first start, ZA Recomp picks the render scale, upscaling and frame limit for your PC (from your GPU, CPU, RAM and display); an
 install from an earlier version is asked once on the start screen whether to use them. **Frame limit** is
 only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).
 
@@ -471,7 +473,7 @@ card's **DirectX 12** driver, which helps where the Vulkan driver crashes or mis
   the promoted `VK_EXT_extended_dynamic_state` feature on RADV 1.3 devices, which makes it initialize the cache.
   Mesa 26.2.6 (stable) and current mesa-git both work; no stable-driver downgrade is needed. See
   [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Low frame rate**: turn on **Upscaling** (F1 > Display) or lower the Resolution, and set **Graphics preset** (F1 >
+- **Low frame rate**: turn on **Upscaling** (F1 > Display) or lower the Render scale, and set **Graphics preset** (F1 >
   Graphics) to Original or Medium.
 - **DLSS or its frame generation doesn't run**: the F1 menu says which file is missing or why the card can't do it.
   Put the file next to `lasrecomp.exe` and start the game again.

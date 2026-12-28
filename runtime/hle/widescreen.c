@@ -260,7 +260,7 @@ static void za_layout_hook(void) {
     za_layout_tried = true;
     extern bool layouts_hook(uint64_t at);
     LOG("[widescreen] Pokémon Z-A layouts at %llx: %s\n", (unsigned long long)za_layout_at,
-        layouts_hook(za_layout_at) ? "hooked" : "not hooked, F1 > HUD width moves each piece by its own edges");
+        layouts_hook(za_layout_at) ? "hooked" : "not hooked, F1 > HUD position moves each piece by its own edges");
 }
 
 // (Link's Awakening: its widescreen hooks. Pokémon Z-A: only with its camera hook on - without it a filled window was the
