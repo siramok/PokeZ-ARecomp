@@ -84,6 +84,9 @@ decide_harness = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "game_addresses.h"
+uint8_t g_main_build_id[8];
+static int g_game_is_la;  // (runtime/rt.h)
 #define HEAP_BASE 0x7240000000ull
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 static int tracking = 1;
@@ -103,6 +106,10 @@ int main(int argc, char **argv) {
     tracking = !strcmp(argv[1], "tracked") || !strcmp(argv[1], "amd");
     if (!strcmp(argv[1], "amd") || !strcmp(argv[1], "radv")) g_vk.props.vendorID = 0x1002;
     g_vk.radv = !strcmp(argv[1], "radv");  // (Mesa's driver: on, and never tracked)
+    const char *build = getenv("TEST_BUILD");  // (the main module's build id; default 2.0.2)
+    unsigned long long id = strtoull(build ? build : "b1f12fd919eae86a", NULL, 16);
+    for (int i = 0; i < 8; i++) g_main_build_id[i] = (uint8_t)(id >> (56 - 8 * i));
+    g_game_is_la = getenv("TEST_LA") != NULL;
     bool want = !strcmp(argv[2], "on");
     assert(overlap_on() == want && overlap_on() == want);  // (decided once)
     printf("PASS: overlap %s, tracking %s, LARECOMP_GPU_OVERLAP=%s, LARECOMP_OVERLAP_WATCH=%s\n", want ? "on" : "off", tracking ? "yes" : "no",
@@ -518,7 +525,7 @@ with tempfile.TemporaryDirectory(prefix='vulkan-overlap-') as temporary:
         cfile.write_text(harness)
         exe = temporary / (f'{name}.exe' if os.name == 'nt' else name)
         subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
-                        str(cfile), '-o', str(exe)], check=True)
+                        '-I', str(root / 'runtime'), str(cfile), '-o', str(exe)], check=True)
         env = dict(os.environ)
         env.pop('LARECOMP_OVERLAP_WATCH', None)
         if name == 'decide':  # default on with tracking, off without (unless forced), =0 off
@@ -532,6 +539,13 @@ with tempfile.TemporaryDirectory(prefix='vulkan-overlap-') as temporary:
             subprocess.run([str(exe), 'amd', 'on'], check=True, timeout=10, env=dict(env, LARECOMP_GPU_OVERLAP='1'))
             subprocess.run([str(exe), 'radv', 'on'], check=True, timeout=10, env=env)  # (Mesa's driver for AMD: on)
             subprocess.run([str(exe), 'radv', 'off'], check=True, timeout=10, env=dict(env, LARECOMP_GPU_OVERLAP='0'))
+            for build in ('7222e13ecf6adb32', '8a1c86c437394b69', '0123456789abcdef', '0'):  # (1.0.0, 2.0.0, unknown)
+                older = dict(env, TEST_BUILD=build)
+                subprocess.run([str(exe), 'radv', 'off'], check=True, timeout=10, env=older)
+                subprocess.run([str(exe), 'radv', 'on'], check=True, timeout=10, env=dict(older, LARECOMP_GPU_OVERLAP='1'))
+                subprocess.run([str(exe), 'tracked', 'on'], check=True, timeout=10, env=older)  # (not RADV: as before)
+            # Link's Awakening: its own build ids, on as before
+            subprocess.run([str(exe), 'radv', 'on'], check=True, timeout=10, env=dict(env, TEST_LA='1', TEST_BUILD='ae16f71e002af8cb'))
             continue
         if name == 'snap':  # the hash probe (watch off), the write watch, no tracking
             subprocess.run([str(exe)], check=True, timeout=10, env=dict(env, LARECOMP_OVERLAP_WATCH='0'))
