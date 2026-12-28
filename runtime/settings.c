@@ -454,6 +454,11 @@ static void settings_env_overrides(void) {
     if (e && *e) g_settings.smooth_anim = atoi(e) != 0;
 }
 
+// (Auto moves the HUD out on 2.0.2 only, its layouts were never checked on the older versions: an old 0 stays a 0 there)
+void settings_hud_game(bool is_202) {
+    if (is_202 && g_settings.hud_zero_old) g_settings.hud_width = HUD_WIDTH_AUTO, g_settings.hud_zero_old = false;
+}
+
 void settings_load(void) {
     static bool loaded;
     if (loaded) return;
@@ -655,8 +660,9 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
-    // (0 was the default before Auto and was saved whether chosen or not: Auto once; a 0 written since then stays)
-    if (!hud_key && g_settings.hud_width == 0) g_settings.hud_width = HUD_WIDTH_AUTO;
+    // (0 was the default before Auto and was saved whether chosen or not: Auto once; a 0 written since then stays. The
+    // version isn't known yet: settings_hud_game)
+    g_settings.hud_zero_old = !hud_key && g_settings.hud_width == 0;
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     // Handheld chosen in F1 (v0.1.8 to v0.1.33, no row for it since) goes back to auto, docked: once, so that one written into
     // the file later stays
@@ -702,7 +708,7 @@ void settings_save(void) {
     fprintf(f, "aspect = %s\n", k_aspects[g_settings.aspect >= 0 && g_settings.aspect < 5 ? g_settings.aspect : 0]);
     if (g_settings.hud_width == HUD_WIDTH_AUTO) fprintf(f, "hud_width = auto\n");
     else fprintf(f, "hud_width = %d\n", g_settings.hud_width);
-    fprintf(f, "hud_width_reset = 1\n");  // (settings_load: an older version's 0 was looked at)
+    if (!g_settings.hud_zero_old) fprintf(f, "hud_width_reset = 1\n");  // (settings_load: an older version's 0 was looked at)
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
     fprintf(f, "volume = %.2f\n", g_settings.volume);
     fprintf(f, "reverb = %d\n", g_settings.reverb);
