@@ -5048,6 +5048,7 @@ static _Atomic bool mr_lost;      // the changes no longer fit: start again
 static uint8_t *mr_base;          // (published by mr_gen) what the copy started from
 static uint64_t mr_addr;          // (the same) the game's records
 static bool mr_due;               // (the render thread) this dispatch uses the copy
+static uint32_t mr_cpu[MR_SIZE / 4];  // (the render thread) the CPU's words in the copy as the next dispatch finds it (cull_wide_look)
 static uint64_t stat_mr_scans, stat_mr_ns, stat_mr_recs, stat_mr_starts;  // (cullwatch.h)
 static void mr_reset(void) { atomic_store(&mr_gen, 0); mr_addr = 0; }
 // The copy in video memory. The culling reads each batch's record several times and counts in it, every one of those a trip
@@ -8136,6 +8137,7 @@ static void build_compute(void *arg) {
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main",
                                                 .pSpecializationInfo = &spec},
                                       .layout = cp->p.layout};
+    if (cp->wide && !g_vk.dozen) ci.flags |= VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;  // (cull_wide_dispatch)
     SLOW_FEEDBACK(ci);
     extern bool g_vk_no_opt;
     if (g_vk_no_opt) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
@@ -8198,16 +8200,39 @@ static uint32_t gfast_slots(const ShaderInfo *si) {
 // y is the turn a group begins with and n the turns it moves on by. n = 1 is the game's own loop, any n gives the same
 // lists but for the order within one, which depends on the invocations' timing as it is.
 // Where copies are blended their order shows, and it must not change from frame to frame: a batch of more than 64 that
-// a draw blends (cull_wide_draw) takes the dispatches back to the game's loop. (Lumiose: blended ones have 62 at most,
-// and up to 64 nothing changes.)
+// a draw blends gets one group and the game's loop, in a dispatch of its own ahead of the others' (cull_wide_dispatch;
+// up to 64 nothing changes). So does a new one until its draws have been seen without blending (cull_wide_draw). One
+// such batch of 104 copies used to take all of them back to the game's loop: the three shaders 1.9 ms a frame in a busy
+// street, 1.5 without that (Steam Deck).
 // LARECOMP_CULL_WIDE=0: the game's loop, =<n>: always n groups a batch (default: by the largest batch, CW_MAX at most).
 #define CW_MAX 16u
 #define CW_ARGS 8192u                // the draws' parameters, 32 bytes each (storage 3)
 static uint64_t cw_args;             // where they are
-static uint32_t cw_blend[CW_ARGS];   // the frame each was last drawn with blending (+1; 0: never)
-static bool cw_blended(uint32_t first, uint32_t n, uint32_t frame) {
-    for (uint32_t i = first; n-- && i < CW_ARGS; i++) if (cw_blend[i] && frame + 1 - cw_blend[i] < 600) return true;
-    return false;
+// What is known of them, for each of the two cullings: the shadow maps' draws tell nothing of the camera's. The frame each was
+// last drawn in with blending, and without (+1; 0: never)
+static uint32_t cw_blend[2][CW_ARGS], cw_plain[2][CW_ARGS];
+static uint32_t cw_mesh[CW_ARGS];    // whose they were: with another mesh in the place nothing is known yet
+static int cw_last;                  // the culling whose draws come now
+enum { CW_PLAIN, CW_NEW, CW_BLENDED };
+// b: the batch, n: how many draws it has. A mesh has two records, side by side, for even and odd frames; its first object's
+// number (word 1) tells it from the next one to get them. Some of its draws are only the camera's, others only the shadow maps':
+// one that neither has drawn, or none yet of the camera's, and it is new. (Not to the shadow maps' culling: in a picture of
+// depth alone no order shows)
+static int cw_state(int culling, const uint32_t *b, uint32_t n, uint32_t frame) {
+    const uint32_t mesh = (b[0] / 2 + 1) | b[1] << 11, first = b[2];
+    if (first >= CW_ARGS || n > CW_ARGS - first) return CW_NEW;
+    bool known = true, seen = !n, blended = false;
+    for (uint32_t i = first; i < first + n; i++) {
+        if (cw_mesh[i] != mesh) {
+            cw_mesh[i] = mesh;
+            for (int c = 0; c < 2; c++) cw_blend[c][i] = cw_plain[c][i] = 0;
+        }
+        bool plain[2];
+        for (int c = 0; c < 2; c++) plain[c] = cw_plain[c][i] && frame + 1 - cw_plain[c][i] < 600;
+        known &= plain[0] || plain[1], seen |= plain[culling];
+        blended |= cw_blend[culling][i] && frame + 1 - cw_blend[culling][i] < 600;
+    }
+    return blended ? CW_BLENDED : (known && seen) || culling == 0 ? CW_PLAIN : CW_NEW;
 }
 int g_cull_wide = -2;  // (-1: by the largest batch)
 static int cull_wide(void) {
@@ -8372,47 +8397,69 @@ static void cull_records_patch(CsProg *cp) {  // (cp->records: the place in the 
     cp->si->msl = o;
     cp->records = own;
 }
-// (an indirect draw, its parameters at pa) one of the culled batches, with blending?
+// (an indirect draw, its parameters at pa) one of the culled batches: with blending or without?
 static void cull_wide_draw(uint64_t pa) {
-    if (!cw_args || pa < cw_args || pa - cw_args >= CW_ARGS * 32 || !(st.color_state[0] & 0xFF)) return;
+    if (!cw_args || pa < cw_args || pa - cw_args >= CW_ARGS * 32) return;
     extern uint64_t renderer_exec_frame(void);
-    cw_blend[(pa - cw_args) / 32] = (uint32_t)renderer_exec_frame() + 1;
+    (st.color_state[0] & 0xFF ? cw_blend : cw_plain)[cw_last][(pa - cw_args) / 32] = (uint32_t)renderer_exec_frame() + 1;
 }
-// (a dispatch) How many groups a batch gets: enough for the largest one's turns. Only the speed depends on it - a group's loop goes on
-// where the groups' turns end - so the CPU's look at the lists (storage 0: the batches, 1: their records) may be a
-// frame off, and one look a frame does for both.
-static uint32_t cull_wide_groups(uint32_t gx) {
-    static uint64_t frame = ~0ull, addr;
-    static uint32_t groups = 1;
+// (a dispatch) How many groups a batch gets: enough for the largest one's turns, only the speed depends on it - a group's
+// loop goes on where the groups' turns end. cw_own: the batches of more than 64 that are blended or new, which get one group.
+// Which batch that is has to be what the GPU will find: true under the overlap, where the list (storage 0) is a copy of ours
+// and mr_cpu has the records (storage 1) as this dispatch gets them. The game's own memory may be a frame ahead: there one group
+// for all if a batch is blended (a new one counts as not blended: it would keep them all back), as on Direct3D 12, where
+// vkCmdDispatchBase isn't tried.
+#define CW_OWN 64
+static uint32_t cw_own[CW_OWN], cw_nown;  // (in the list's order)
+static uint32_t cull_wide_look(const CsProg *cp, uint32_t gx) {
+    // (word 1 of a record: which of the cullings the mesh takes part in. The shaders leave the others at once)
+    const int culling = cp->hash == 0x4c5d6d7796545cefull ? 0 : 1;  // (shadow maps, camera)
+    const uint32_t part = culling ? 0x1800 : 0x400;
+    cw_last = culling, cw_nown = 0;
     int set = cull_wide();
     if (set >= 0) return set < 1 ? 1 : (uint32_t)set > CW_MAX ? CW_MAX : (uint32_t)set;
     extern uint64_t renderer_exec_frame(void);
     const Range *l = &sbufs(5)[0], *m = &st.sbuf[5][1];
-    uint64_t f = renderer_exec_frame();
-    if (f == frame && l->addr == addr) return groups;
-    frame = f, addr = l->addr, groups = 1;
-    if (st.sbuf[5][3].addr != cw_args) cw_args = st.sbuf[5][3].addr, memset(cw_blend, 0, sizeof cw_blend);
-    if (!l->addr || l->size < 64 || !m->addr || m->size < 128) return groups;
-    const uint32_t *list = (const uint32_t *)(uintptr_t)l->addr, *rec = (const uint32_t *)(uintptr_t)m->addr;
+    const uint32_t f = (uint32_t)renderer_exec_frame();
+    if (st.sbuf[5][3].addr != cw_args) cw_args = st.sbuf[5][3].addr, memset(cw_mesh, 0, sizeof cw_mesh);
+    if (!l->addr || l->size < 64 || !m->addr || m->size < 128) return 1;
+    const bool exact = mr_due && l->addr != st.sbuf[5][0].addr && !g_vk.dozen;
+    const uint32_t *list = (const uint32_t *)(uintptr_t)l->addr, *rec = mr_due ? mr_cpu : (const uint32_t *)(uintptr_t)m->addr;
     uint32_t n = list[0], most = 0, nl = (uint32_t)(l->size / 32) - 1, nm = (uint32_t)(m->size / 128);
     if (n > gx) n = gx;
     if (n > nl) n = nl;
     for (uint32_t i = 0; i < n; i++) {
         const uint32_t *b = list + 8 + 8 * i, *r = b[0] < nm ? rec + b[0] * 32 : NULL;
-        if (!r || r[2] <= 64) continue;
-        if (r[2] > most) most = r[2];
-        if (cw_blended(b[2], r[3], (uint32_t)f)) {
-            static bool logged;
-            if (!logged) { logged = true; LOG("[compute] culling: a batch of %u copies is blended, in the game's own order from now on\n", r[2]); }
-            return groups;
-        }
+        if (!r) continue;
+        const int state = cw_state(culling, b, r[3], f);  // (small ones too: whose places they are)
+        if (r[2] <= 64 || !(r[1] & part)) continue;
+        if (state == CW_BLENDED || (state == CW_NEW && exact)) {
+            static bool logged, logged_all;
+            const bool all = !exact || cw_nown == CW_OWN;
+            if (state == CW_BLENDED && !logged) { logged = true; LOG("[compute] culling: a batch of %u copies is blended, in the game's own order\n", r[2]); }
+            if (all && !logged_all) { logged_all = true; LOG("[compute] culling: all batches in the game's own order for now (%s)\n", exact ? "too many blended or new ones" : "one is blended, no copy of the records"); }
+            if (all) { cw_nown = 0; return 1; }
+            cw_own[cw_nown++] = i;
+        } else if (r[2] > most) most = r[2];
     }
-    groups = most / 64 + (most % 64 != 0);
+    uint32_t groups = most / 64 + (most % 64 != 0);
     if (groups > CW_MAX) groups = CW_MAX;
     if (groups < 1) groups = 1;
     static uint32_t top = 1;
     if (groups > top) top = groups, LOG("[compute] culling: %u groups a batch now, the largest has %u copies\n", groups, most);
     return groups;
+}
+// The dispatch: every batch once. Those of their own first: they take the longest, and the rest runs beside them. What the
+// parts share are the counters they raise with atomics, as the groups of one dispatch do: no barrier between them.
+static void cull_wide_dispatch(VkCommandBuffer cb, const CsProg *cp, uint32_t gx) {
+    const uint32_t groups = cull_wide_look(cp, gx);
+    if (groups == 1 || !cw_nown) { rec_CmdDispatch(cb, gx, groups, 1); return; }
+    for (uint32_t i = 0; i < cw_nown; i++) rec_CmdDispatchBase(cb, cw_own[i], 0, 0, 1, 1, 1);
+    for (uint32_t i = 0, at = 0; i <= cw_nown; i++) {
+        const uint32_t end = i < cw_nown ? cw_own[i] : gx;
+        if (end > at) rec_CmdDispatchBase(cb, at, 0, 0, end - at, groups, 1);
+        at = end + 1;
+    }
 }
 
 // (by its code: one that may move particles, 32 a group. particles_size: whether a dispatch does)
@@ -9417,6 +9464,7 @@ static void mr_apply(VkCommandBuffer cb, bool knows) {
         uint8_t **b = &base[++gen & 3];
         if (!*b && !(*b = malloc(MR_SIZE))) FATAL("out of memory for the mesh records\n");
         memcpy(*b, (const void *)(uintptr_t)game, MR_SIZE);
+        memcpy(mr_cpu, *b, MR_SIZE);
         VkSpan sp = vk_transient_copy(*b, MR_SIZE, 16);
         rg[n++] = (VkBufferCopy){sp.off, at, MR_SIZE};
         rec_CmdCopyBuffer(cb, sp.buf, to, n, rg);
@@ -9453,6 +9501,7 @@ static void mr_apply(VkCommandBuffer cb, bool knows) {
                 if (!(bits >> w & 1)) { w++; continue; }
                 uint32_t e = w + 1;
                 while (e < MR_REC / 4 && (bits >> e & 1)) e++;
+                memcpy(mr_cpu + m * (MR_REC / 4) + w, val[m] + w, (e - w) * 4);
                 if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg), n = 0;
                 rg[n++] = (VkBufferCopy){sp.off + i * MR_REC + w * 4, at + m * MR_REC + w * 4, (e - w) * 4};
                 w = e;
@@ -9547,7 +9596,8 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
     if (gc_shift && cp->si->uses_gmem) gmem_chunk_bind(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, GMEM_CHUNK_SET(STAGE_COMPUTE), 1u << STAGE_COMPUTE);
-    rec_CmdDispatch(cb, gx, cp->wide && gy == 1 && gz == 1 ? cull_wide_groups(gx) : gy, gz);
+    if (cp->wide && gy == 1 && gz == 1) cull_wide_dispatch(cb, cp, gx);
+    else rec_CmdDispatch(cb, gx, gy, gz);
     if (cp->si->uses_gmem_map && cp->si->uses_gmem_store) gfast_finish(cb);
     if (cp->si->uses_gmem_store) snap_merge_back(cb), vc_mark_sbufs(5);
     stat_dispatches++;
@@ -11995,7 +12045,8 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
 
 // Scaled depth copies (the game's depth pyramid) are blits, but a depth format needn't support being a blit destination:
 // Intel's drivers don't for D32_SFLOAT_S8_UINT (validation on a UHD 770; a suspect in the UHD 630's crash after a
-// depth pass, issues #8, #46). There the depth goes the long way round with transfers only: to a buffer, into an
+// depth pass, issues #8, #46), nor does AMD's on Linux (RADV) for any format with stencil. There the copy is a draw
+// (depth_blit_draw); where that can't be, the depth goes the long way round with transfers only: to a buffer, into an
 // unsigned-integer colour image with the same bits per texel, blitted (nearest: bits kept) into a second one at the
 // new size, back to the buffer, and into the depth image. The regions are copy_texture's, already cut to the
 // contents' extent (Dynamic resolution's sub-rect, issue #191's content_extent) and kept inside their levels.
@@ -12012,7 +12063,7 @@ static bool depth_blit_ok(VkFormat f) {
     vkGetPhysicalDeviceFormatProperties(g_vk.phys, f, &fp);
     bool r = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
     if (n < 8) { known[n] = f; ok[n++] = r; }
-    if (!r) LOG("[vk] depth format %d can't be blitted here: scaled depth copies go through a colour image\n", f);
+    if (!r) LOG("[vk] depth format %d can't be blitted here: scaled copies of it are drawn (LARECOMP_VK_DEPTH_BLIT_VIA_COLOR=1: through a colour image)\n", f);
     return r;
 }
 
@@ -12089,6 +12140,90 @@ static void depth_blit_via_color(VkCommandBuffer cb, TexBackend *s, TexBackend *
     c.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_DEPTH_BIT, dlv, dly, 1};
     c.imageOffset = (VkOffset3D){dx, dy, 0};
     rec_CmdCopyBufferToImage(cb, buf, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+}
+
+// The same in one draw that writes the depth (the stencil is attached, or a render pass would drop it, and stays as it is): the
+// way above is five transfers with a barrier between each, 0.3 to 0.4 ms a copy on a Steam Deck, and the game makes three a frame.
+// Where a pixel's middle lies between two texels, as at half size, the left / upper one. So does the blit above there, but for some
+// columns at some sizes (47 of 512 at 1024x640, none at 1280x800). false: not for these images, or no pipeline.
+static bool depth_blit_draw(VkCommandBuffer cb, TexBackend *s, TexBackend *d, uint32_t slv, uint32_t sly, int sx, int sy,
+                            int sw, int sh, uint32_t dlv, uint32_t dly, int dx, int dy, int dw, int dh) {
+    if (s->samples != 1 || d->samples != 1 || s->image == d->image) return false;
+    static VkDescriptorSetLayout set_layout;
+    static VkPipelineLayout layout;
+    static struct { VkFormat f; VkPipeline p; } pipes[4];  // (.p none: it couldn't be built)
+    static int npipes;
+    if (!layout) {
+        VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
+        VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &set_layout));
+        VkPushConstantRange r = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+        VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &set_layout,
+                                         .pushConstantRangeCount = 1, .pPushConstantRanges = &r};
+        VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &layout));
+    }
+    int k = 0;
+    while (k < npipes && pipes[k].f != d->format) k++;
+    if (k == npipes) {
+        if (k == 4) return false;
+        VkPipelineShaderStageCreateInfo stages[2] = {
+            {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
+             .module = vk_builtin_shader("post.vert"), .pName = "main"},
+            {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+             .module = vk_builtin_shader("depth_scale.frag"), .pName = "main"}};
+        VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                                                     .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        VkPipelineViewportStateCreateInfo vs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+        VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                                                     .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1};
+        VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                                                   .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+        VkPipelineDepthStencilStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .depthTestEnable = VK_TRUE,
+                                                    .depthWriteEnable = VK_TRUE, .depthCompareOp = VK_COMPARE_OP_ALWAYS};
+        VkPipelineColorBlendStateCreateInfo bs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        uint32_t ndyn = 2;
+        fullscreen_vertex_dyn(dyn, &ndyn, 3);
+        VkPipelineDynamicStateCreateInfo dys = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = ndyn, .pDynamicStates = dyn};
+        VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .depthAttachmentFormat = d->format,
+                                            .stencilAttachmentFormat = d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT ? d->format : VK_FORMAT_UNDEFINED};
+        VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2,
+                                           .pStages = stages, .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vs,
+                                           .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
+                                           .pColorBlendState = &bs, .pDynamicState = &dys, .layout = layout};
+        VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pipes[k].p);
+        if (r != VK_SUCCESS) pipes[k].p = VK_NULL_HANDLE, LOG("[vk] no pipeline to draw depth format %d with (%d): its scaled copies go through a colour image\n", d->format, r);
+        pipes[k].f = d->format;
+        npipes++;
+    }
+    if (!pipes[k].p) return false;
+    static const VkComponentMapping id = {0};
+    VkImageView from = vk_image_view(s, VK_IMAGE_VIEW_TYPE_2D, s->format, slv, 1, sly, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+    VkImageView to = vk_image_view(d, VK_IMAGE_VIEW_TYPE_2D, d->format, dlv, 1, dly, 1, id, d->aspect);
+    VkRect2D area = {{dx, dy}, {(uint32_t)dw, (uint32_t)dh}};
+    VkRenderingAttachmentInfo da = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = to, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area, .layerCount = 1, .pDepthAttachment = &da,
+                          .pStencilAttachment = d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT ? &da : NULL};
+    rec_CmdBeginRendering(cb, &ri);
+    VkDescriptorSet set = vk_alloc_set(set_layout);
+    VkDescriptorImageInfo ii = {vk_default_sampler(false), from, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    rec_UpdateDescriptorSets(1, &w);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[k].p);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
+    VkViewport vp = {0, 0, (float)level_extent(d->width, dlv), (float)level_extent(d->height, dlv), 0, 1};
+    rec_CmdSetViewport(cb, 0, 1, &vp);
+    rec_CmdSetScissor(cb, 0, 1, &area);
+    const int32_t pc[8] = {sx, sy, sw, sh, dx, dy, dw, dh};
+    rec_CmdPushConstants(cb, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
+    fullscreen_vertex_bind(cb);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
+    rec_CmdEndRendering(cb);
+    ss_forget();  // (its own pipeline and state: the next draw sets everything again)
+    return true;
 }
 
 // A copy of a part of a depth image to another place in it, for Direct3D 12: a depth copy has to take the whole of both
@@ -12236,12 +12371,13 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
     // scaled / converting copy: the game builds its depth pyramid this way (nearest), colour copies filter if asked
     bool depth = (sa | da) & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
     if (depth && s->format != d->format) return;
-    static int via_color = -1;  // LARECOMP_VK_DEPTH_BLIT_VIA_COLOR=1: always (tests on GPUs that can blit depth)
+    static int via_color = -1;  // LARECOMP_VK_DEPTH_BLIT_VIA_COLOR=1: through a colour image, =2: drawn, always (tests, on GPUs that can blit depth too)
     if (via_color < 0) via_color = getenv("LARECOMP_VK_DEPTH_BLIT_VIA_COLOR") ? atoi(getenv("LARECOMP_VK_DEPTH_BLIT_VIA_COLOR")) : 0;
     if (depth && (sa & da & VK_IMAGE_ASPECT_DEPTH_BIT) && (via_color || !depth_blit_ok(d->format) || !depth_blit_ok(s->format))) {
-        dl_note("  depth blit via colour %p lv%u (%d,%d %dx%d) -> %p lv%u (%d,%d %dx%d)", (void *)s->image, slv, sx0, sy0, sw, sh,
+        dl_note("  scaled depth copy %p lv%u (%d,%d %dx%d) -> %p lv%u (%d,%d %dx%d)", (void *)s->image, slv, sx0, sy0, sw, sh,
                 (void *)d->image, dlv, dx0, dy0, dw, dh);
-        depth_blit_via_color(cb, s, d, slv, sly, sx0, sy0, sw, sh, dlv, dly, dx0, dy0, dw, dh);
+        if (via_color == 1 || !depth_blit_draw(cb, s, d, slv, sly, sx0, sy0, sw, sh, dlv, dly, dx0, dy0, dw, dh))
+            depth_blit_via_color(cb, s, d, slv, sly, sx0, sy0, sw, sh, dlv, dly, dx0, dy0, dw, dh);
         return;
     }
     if (depth && !drawn) {  // (a scaled copy: the depth alone)
