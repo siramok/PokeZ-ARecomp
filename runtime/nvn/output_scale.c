@@ -100,7 +100,7 @@ double g_out_frame_vsyncs;  // (Pokémon Z-A's fps_target: a frame's 1/60 s, e.g
 // (vsync, or a clock that follows), steps down that didn't bring the frames any sooner are taken back, and none are made for a
 // while unless the frames or the GPU's part of them change. With vsync a gain shows only once the GPU's work fits in one refresh
 // less, so until then nothing is taken back. And at the lowest size with late frames, a larger one is looked at after 20 s: the GPU
-// may have been the reason once and no longer be.
+// may have been the reason once and no longer be. Without the GPU's times the same holds after four sizes that gained nothing.
 #define DYN_N 30            // frames per decision at least, and half a second of them (at a high rate: up to DYN_MOST)
 #define DYN_MOST 256
 #define DYN_FLOOR_LINES 540.0     // the floor: at least this many render lines...
@@ -585,10 +585,12 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     // Frames that wait for the display come after two, three... refreshes, and one sooner only once the GPU's work fits in one less: until
     // then a smaller size shows no gain
     const bool next = gpu && beats && avg_gpu > 0.95 * (round(med / beat) - 1) * beat;
-    if (gpu && g_hold_dt == 0) {
+    if (g_hold_dt == 0) {
         if (!late) g_fall_f = 0;
         else if (g_fall_f > g_dyn && dyn_calm(now) && avg_dt > DYN_VAIN * g_fall_dt && avg_dt < 1.1 * g_fall_dt &&
-                 (cpu || (busy < 0.93 && (at_floor() || (g_dyn <= g_fall_f - 2 * DYN_STEP + 1e-6 && !next)) &&
+                 // (without the GPU's times: four sizes, for vsync shows a gain only once the work fits in one refresh less)
+                 (!gpu ? at_floor() || g_dyn <= g_fall_f - 4 * DYN_STEP + 1e-6 :
+                  cpu || (busy < 0.93 && (at_floor() || (g_dyn <= g_fall_f - 2 * DYN_STEP + 1e-6 && !next)) &&
                           (avg_gpu > 0.85 * g_fall_gpu || (busy < DYN_WHY && !beats) || (at_floor() && !hold_next))))) {  // (a hold, where one can come, goes first)
             LOG("[dynres] %.2f -> %.2f left a frame at %.1f ms (%.1f): gained nothing, back to %.2f\n", g_fall_f, g_dyn, avg_dt,
                 g_fall_dt, g_fall_f);
@@ -602,7 +604,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         // (a larger size on trial that is as fast as the one before: a busier GPU is no reason)
         if (late && g_trial_f > 0 && g_trial_dt > 0 && avg_dt <= DYN_SLOWER * g_trial_dt) g_vain_busy = fmax(g_vain_busy, busy);
         if (late && now < g_vain_until && avg_dt < 1.1 * g_vain_dt && avg_dt > 0.9 * g_vain_dt &&
-            busy < g_vain_busy + (beats ? 0.2 : 0.06)) slow = false, cpu = true;
+            (!gpu || busy < g_vain_busy + (beats ? 0.2 : 0.06))) slow = false, cpu = true;
         // (the size that failed held for half a minute this time: forgotten)
         if (!late && now - fmax(g_dyn_last_raise, g_dyn_last_lower) > 30) for (int i = 0; i <= dyn_size(g_dyn); i++) g_bad[i].at = 0;
     }
