@@ -10392,6 +10392,10 @@ static void draw_(CmdRec *r, bool indexed) {
     float *vp = st.viewport[0];
     float zn = st.depth_range[0][0], zf = st.depth_range[0][1];
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
+    bool goes_on = false;  // (a picture that keeps its place and size on a pane stretched to the window)
+    bool painting = false;  // (one of a story, cut to a wider shape by black bars of its own)
+    bool covers = false;  // (a picture that is enlarged evenly until it covers the window: of the image's shown part, below)
+    float covers_w = 0, covers_h = 0;
     bool past_box = false;  // (a layout pane that the 16:9 box doesn't cut)
     float window[2] = {0, 0};
     int stretched = -1;  // (a shade that is stretched across, 0, or down, 1: where it began and how long it was, and is now)
@@ -10547,8 +10551,19 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         if (reads_scene) scene_frame = fr;
         extern bool widescreen_effect_fills(uint64_t fs_hash);  // (the red edge when the player is hurt)
+        // (a picture as large as the screen keeps its shape: ui_picture_fit. Of those that the GPU draws only the Royale menu's town,
+        // seen by a camera of the screen's shape under a mask as large; the world behind a menu has the window's shape)
+        int fit = UI_STRETCHED;
+        for (int i = 0; za_pane && b_hi[0] - b_lo[0] >= 1.95f && i < pr->fi->ntex && i < 3 && fit == UI_STRETCHED; i++) {
+            NvnTexture *t = hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]);
+            if (!t || !t->backend) continue;
+            if (!renderer_is_gpu_owned(t)) fit = ui_picture_fit((int)t->format, tex_wh[1][i][0], tex_wh[1][i][1]);
+            else if (i == 0 && pr->fi->ntex == 2 && ui_screen_sized(tex_wh[1][1][0], tex_wh[1][1][1])) fit = UI_COVERS;
+        }
         bool composite = reads_scene || fade_fill || (fullscreen_fill && wide_frame == fr) || widescreen_effect_fills(g_cur_fs_hash);
         if (!composite) wide_frame = ~0ull;
+        goes_on = fit == UI_GOES_ON;
+        if (fit == UI_COVERS) covers = true, covers_w = shown_w, covers_h = shown_h;
         if (!composite) {
             uint32_t piece;
             memcpy(&piece, &r->f[2], 4);
@@ -10556,6 +10571,9 @@ static void draw_(CmdRec *r, bool indexed) {
             // lower end lie outside - circles stay round, and all its parts move together)
             bool of_layout = (piece & ~LAYOUT_BITS) == LAYOUT_PIECE, wipe = of_layout && (piece & LAYOUT_WIPE);
             float pw = shown_w * pass_sx, ph = shown_h * pass_sy;  // (the window's, in pixels)
+            if (wipe) fit = UI_STRETCHED, covers = false;
+            painting = covers && of_layout && (piece & LAYOUT_PAINTING);
+            if (painting && pass_sx < pass_sy) painting = covers = false, goes_on = true, fit = UI_GOES_ON;
             float u = wipe ? fmaxf(pass_sx, pass_sy) : fminf(pass_sx, pass_sy);
             vp_sx = vp_sy = u;
             vp_ox = (pw - shown_w * u) * 0.5f;
@@ -10573,28 +10591,44 @@ static void draw_(CmdRec *r, bool indexed) {
             extern bool widescreen_ui_tilted(const float *u, uint64_t size);
             bool tilted = za_pane && widescreen_ui_tilted((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
             bool picture = tilted || (za_pane && pr->fi->ntex && ui_picture(tex_wh[1][0][0], tex_wh[1][0][1], (const float *)(uintptr_t)st.ubuf[0][0].addr + 28));
-            bool big = za_pane && !picture && wide >= 1.95f && wide <= 3.6f;
-            bool plain = za_pane && (pr->fi->ntex == 0 || (tex_wh[1][0][0] <= 64 && tex_wh[1][0][1] <= 64)) && b - a >= 0.3f;
+            // (nor a drawing, larger than the screen: a dungeon's map a third too wide at 21:9 with its marks beside their places, the
+            // donut shop's two characters; nor the grid over the map, zoomed all the way out)
+            static uint64_t map_frame = ~0ull;  // (the last frame with a map: a square picture, larger than the screen both ways)
+            bool drawing = false;
+            for (int i = 0; za_pane && i < pr->fi->ntex && i < 3; i++) drawing |= ui_drawing(tex_wh[1][i][0], tex_wh[1][i][1], i);
+            // (its first image: a minimap's map lies under a mask, which comes first there, and stays in its circle)
+            bool sheet = drawing && ui_drawing(tex_wh[1][0][0], tex_wh[1][0][1], 0);
+            bool screens = za_pane && !picture && wide >= 1.95f && wide <= 3.6f;
+            bool grid = screens && map_frame == fr && wide > 2.05f && ui_pattern((const float *)(uintptr_t)st.ubuf[0][0].addr + 28);
+            bool big = screens && !drawing && !grid;
+            bool fill = za_pane && ui_fill(pr->fi->ntex, tex_wh[1][0][0], tex_wh[1][0][1]);
+            bool plain = fill && b - a >= 0.3f;
             bool at_l = (big && b_lo[0] <= -0.99f) || (plain && fabsf(b_lo[0] + 1) < 0.002f);
             bool at_r = (big && b_hi[0] >= 0.99f) || (plain && fabsf(b_hi[0] - 1) < 0.002f);
             // (the same up and down in a window taller than 16:9; y up)
             float s = fmaxf(b_lo[1], -1), t = fminf(b_hi[1], 1), high = b_hi[1] - b_lo[1];
             bool taller = pass_sx < pass_sy;
             bool tall = taller && big && high >= 1.95f;  // (the minimap's map is 2.7 or 9.4 high, but not that wide)
-            bool flat = taller && za_pane && (pr->fi->ntex == 0 || (tex_wh[1][0][0] <= 64 && tex_wh[1][0][1] <= 64)) && t - s >= 0.3f;
+            bool flat = taller && fill && t - s >= 0.3f;
             // (a band right across the screen, shaded by a narrow image: the backing of a battle's messages, 6x380, ended 40
             // pixels above a Steam Deck's lower edge; the map's header and its shadows. Wider images are pictures and letters)
             bool band = taller && za_pane && pr->fi->ntex <= 1 && b_lo[0] <= -0.99f && b_hi[0] >= 0.99f && wide <= 3.6f &&
                         high < 1.95f && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
             bool at_b = ((tall || band) && b_lo[1] <= -0.99f) || (flat && fabsf(b_lo[1] + 1) < 0.002f);
             bool at_t = ((tall || band) && b_hi[1] >= 0.99f) || (flat && fabsf(b_hi[1] - 1) < 0.002f);
+            // (one as large as the screen is stretched as a whole, wherever it lies: ui_stretch. Not a strip that lights up beside a
+            // card and grows out over an edge. It says that the screen is laid out whole, so that nothing in it goes out with the
+            // HUD, only where it reaches an edge and is seen)
+            bool whole = big && ui_backdrop(b_lo, b_hi);
+            bool filling = tall ? (at_b || at_t) && t > s + 0.01f : big && (at_l || at_r) && b > a + 0.01f;
+            at_b |= tall, at_t |= tall, at_l |= whole, at_r |= whole;
             if (taller) at_l = at_r = false;
             bool all_wide = big || (at_l && at_r), all_high = tall || (at_t && at_b);  // (a screen laid out whole)
             // (and a shade with a wide image. Not a picture that the GPU drew, a character's)
             int edges = za_pane && pr->fi->ntex <= 1 && !scaled0 ? ui_panel(b_lo, b_hi, ((const float *)(uintptr_t)st.ubuf[0][0].addr)[21], taller) : 0;
             if (edges && pr->fi->ntex) {
                 NvnTexture *image = hook_pass ? ftex[0] : shader_texture_object(1, &pr->fi->tex[0]);
-                if (image && image->backend && renderer_is_gpu_owned(image)) edges = 0;
+                edges = ui_panel_image(edges, image && image->backend && renderer_is_gpu_owned(image));
             }
             bool shade = edges && pr->fi->ntex && !(at_l || at_r || at_b || at_t);  // (one that only this rule takes)
             at_l |= (edges & UI_LEFT) != 0, at_r |= (edges & UI_RIGHT) != 0, at_b |= (edges & UI_BOTTOM) != 0, at_t |= (edges & UI_TOP) != 0;
@@ -10610,27 +10644,31 @@ static void draw_(CmdRec *r, bool indexed) {
                      : widescreen_ui_own_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, pr->fi->ntex, taller, fr);
             float side = (float)to * (float)hud_width / 100.0f;
             // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
-            bool backing = za_pane && pr->fi->ntex <= 1 && b_lo[1] <= -0.99f && b_hi[1] <= 0 && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
-            if ((at_l || at_r) && b > a + 0.01f && vp[2] > 0) {
+            // (and the dark band behind a loading screen's name: when it came, the icon in the corner jumped inwards)
+            bool backing = za_pane && pr->fi->ntex <= 1 && ui_band(b_lo, b_hi, pr->fi->ntex) && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
+            // (a drawing that fills the screen says so too)
+            if (screens && sheet && !wipe && (b_lo[0] <= -0.99f || b_hi[0] >= 0.99f) && b > a + 0.01f && t > s + 0.01f)
+                whole_frame = fr, side = 0;
+            if ((at_l || at_r) && (whole || b > a + 0.01f) && vp[2] > 0) {
                 // (a screen-wide one - not a panel at one edge, which play can show too - means a screen laid out whole)
-                if (all_wide && !backing) whole_frame = fr, side = 0;
+                if (all_wide && !backing) whole_frame = !big || filling ? fr : whole_frame, side = 0;
                 // That side stretched out, its other edge where the text and icons over it are, other panes: where it was, or
                 // out with the HUD (a row of a battle's log: its dark panel stuck out to the left of it by the extra width).
                 float vx = vp[0] * vp_sx + vp_ox + side * vp_ox, vw = vp[2] * vp_sx;
-                float L = at_l ? 0 : vx + (a + 1) * 0.5f * vw, R = at_r ? pw : vx + (b + 1) * 0.5f * vw;
-                float nw = 2 * (R - L) / (b - a), nx = L - (a + 1) * 0.5f * nw;
+                float nx = vx, nw = vw;
+                ui_stretch(whole, at_l, at_r, a, b, pw, &nx, &nw);
                 vp_sx = nw / vp[2], vp_ox = nx - vp[0] * vp_sx;
-                if (shade) stretched = 0;
+                if (shade || fit == UI_GOES_ON) stretched = 0;
                 pane_was[0] = vx + (b_lo[0] + 1) * 0.5f * vw, pane_was[1] = wide * 0.5f * vw;
                 pane_now[0] = nx + (b_lo[0] + 1) * 0.5f * nw, pane_now[1] = wide * 0.5f * nw;
-            } else if ((at_t || at_b) && t > s + 0.01f && vp[3] > 0) {  // (a taller window: up and down)
-                if (all_high) whole_frame = fr, side = 0;
+            } else if ((at_t || at_b) && (tall || t > s + 0.01f) && vp[3] > 0) {  // (a taller window: up and down)
+                if (all_high) whole_frame = !tall || filling ? fr : whole_frame, side = 0;
                 // (the same: a band's other edge would grow over the picture by all of the extra height)
                 float vy = vp[1] * vp_sy + vp_oy - side * vp_oy, vh = vp[3] * vp_sy;
-                float T = at_t ? 0 : vy + (1 - t) * 0.5f * vh, B = at_b ? ph : vy + (1 - s) * 0.5f * vh;
-                float nh = 2 * (B - T) / (t - s), ny = T - (1 - t) * 0.5f * nh;
+                float ny = vy, nh = vh;
+                ui_stretch(tall, at_t, at_b, -t, -s, ph, &ny, &nh);
                 vp_sy = nh / vp[3], vp_oy = ny - vp[1] * vp_sy;
-                if (shade) stretched = 1;
+                if (shade || fit == UI_GOES_ON) stretched = 1;
                 pane_was[0] = vy + (1 - b_hi[1]) * 0.5f * vh, pane_was[1] = high * 0.5f * vh;
                 pane_now[0] = ny + (1 - b_hi[1]) * 0.5f * nh, pane_now[1] = high * 0.5f * nh;
             } else {
@@ -10642,15 +10680,27 @@ static void draw_(CmdRec *r, bool indexed) {
                 // screen, and in its frame all that lies on it: beyond its own art the backdrop shows), nor what stands at a place
                 // in the world, a speech bubble, nor letters wider than the screen. They go on to the window's edge; other panes wait
                 // outside the box for their turn.
-                static uint64_t map_frame = ~0ull;
                 if (za_pane && !wipe && pr->fi->ntex == 1 && wide > 2.05f && high > 2.05f && tex_wh[1][0][0] >= 1024 && tex_wh[1][0][1] >= 1024) map_frame = fr;
                 extern bool widescreen_ui_own_world(const float *u, uint64_t size);
                 bool world = !play ? false : of_layout ? (piece & LAYOUT_WORLD) != 0
                              : widescreen_ui_own_world((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
                 window[0] = pw, window[1] = ph;
-                past_box = !g_game_is_la && !wipe && (map_frame == fr || world || tilted || (picture && wide >= 1.95f)) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
+                past_box = !g_game_is_la && !wipe && (map_frame == fr || world || tilted || ((picture || sheet) && wide >= 1.95f)) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
             }
         }
+    }
+    if (covers) {
+        float u = ui_cover(painting, pass_sx, pass_sy);
+        // (black beside a painting: before the first one of a frame, as one fades into the next, and only if it is seen)
+        extern uint64_t renderer_exec_frame(void);
+        static uint64_t black = ~0ull;
+        const float *c = st.ubuf[1][0].size >= 16 ? (const float *)(uintptr_t)st.ubuf[1][0].addr : NULL;
+        if (u < pass_sx && black != renderer_exec_frame() && c && c[3] > 0) {
+            black = renderer_exec_frame();
+            clear(0, 0, (const float[4]){0, 0, 0, 1}, 0xF, false, 0, false, 0, 0);
+        }
+        vp_sx = vp_sy = u;
+        vp_ox = (covers_w * pass_sx - covers_w * vp_sx) * 0.5f, vp_oy = (covers_h * pass_sy - covers_h * vp_sy) * 0.5f;
     }
     {   // camera-attached effects sized for 16:9 are widened with the view (runtime/hle/widescreen.c)
         extern float widescreen_effect_stretch(uint64_t fs_hash);
@@ -10667,7 +10717,7 @@ static void draw_(CmdRec *r, bool indexed) {
         past_box = past_box && ui.addr && (ui.size == 560 || ui.size == 128);
         float u[140];
         if (past_box || (stretched >= 0 && ui.addr && ui.size == 560)) memcpy(u, (const void *)(uintptr_t)ui.addr, ui.size);
-        if (past_box || (stretched >= 0 && ui.addr && ui.size == 560 && ui_image_stays(u, stretched, pane_was, pane_now))) {
+        if (past_box || (stretched >= 0 && ui.addr && ui.size == 560 && ui_image_stays(u, goes_on ? (pr->fi->ntex < 3 ? pr->fi->ntex : 3) : 0, stretched, pane_was, pane_now))) {
             float box[4] = {vx, vy, vw, vp[3] * vp_sy};
             if (past_box) ui_in_window(u, box, window);  // (the same place, with the whole window as the viewport)
             ui_uniforms = u, ndyn = 0;

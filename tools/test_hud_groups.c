@@ -50,6 +50,101 @@ static void panels(void) {
         if (wide != c[i].wide || tall != c[i].tall) printf("%s: %d in a wide window, %d in a tall one\n", c[i].name, wide, tall), bad++;
     }
 }
+// The character on the clothing and hair screens, 1600x1080 drawn by the GPU: only its image tells it from a side panel.
+static void characters(void) {
+    static const float at[2][4] = {{-0.323f, -1, 1.344f, 1}, {-0.343f, -1, 1.324f, 1}};
+    for (int i = 0; i < 2; i++)
+        for (int taller = 0; taller < 2; taller++) {
+            int edges = ui_panel(at[i], at[i] + 2, 1, taller);
+            if (!edges || ui_panel_image(edges, true) || ui_panel_image(edges, false) != edges) printf("character %d is taken for a side panel\n", i), bad++;
+        }
+}
+// ---- plain fills (ui_panes.h)
+static void fills(void) {
+    if (!ui_fill(0, 0, 0) || !ui_fill(1, 16, 16) || !ui_fill(1, 64, 64)) printf("a plain fill isn't taken for one\n"), bad++;
+    // (a zone on the minimap and the map: a white image, a mask and a pattern; the strip beside a finished donut)
+    if (ui_fill(2, 16, 16) || ui_fill(3, 16, 16) || ui_fill(2, 48, 48)) printf("a masked shape is taken for a plain fill\n"), bad++;
+    if (ui_fill(1, 65, 16) || ui_fill(1, 288, 48)) printf("a picture is taken for a plain fill\n"), bad++;
+}
+// ---- bands that don't make the screen one that is laid out whole (ui_panes.h)
+static void bands(void) {
+    static const struct { const char *what; float low, high; int images; bool is; } of[] = {
+        {"a loading screen's name", -0.25f, 0.25f, 1, true}, {"a battle's messages", -1, -0.3f, 1, true}, {"a menu's header", 0.7f, 1, 1, false},
+        {"a new task's message", -0.42f, 0.32f, 0, false}, {"a battle zone's card", -0.11f, 0.11f, 0, false},
+        {"a backdrop", -1, 1, 1, false}, {"a backdrop that isn't quite as high", -0.8f, 0.8f, 1, false}, {"the lower part of a menu", -1, 0.4f, 1, false},
+    };
+    for (int i = 0; i < (int)(sizeof of / sizeof *of); i++)
+        if (ui_band((float[2]){-1, of[i].low}, (float[2]){1, of[i].high}, of[i].images) != of[i].is) printf("%s: %sa band over the picture\n", of[i].what, of[i].is ? "not " : ""), bad++;
+}
+// ---- where a stretched pane goes (ui_panes.h), in a window of 2520 by 1080: the 16:9 screen is 1920 of it, from 300 on
+static void stretched_to(const char *what, bool backdrop, bool at_low, bool at_high, float lo, float hi, float low, float high) {
+    float first = 300, size = 1920;
+    ui_stretch(backdrop, at_low, at_high, fmaxf(lo, -1), fminf(hi, 1), 2520, &first, &size);
+    float is[2] = {first + (lo + 1) * 0.5f * size, first + (hi + 1) * 0.5f * size};
+    if (fabsf(is[0] - low) > 0.5f || fabsf(is[1] - high) > 0.5f) printf("%s: %.1f..%.1f, not %.1f..%.1f\n", what, is[0], is[1], low, high), bad++;
+}
+static void stretches(void) {
+    stretched_to("a side panel", false, true, false, -1, -0.2f, 0, 1068);
+    stretched_to("a side panel on the right", false, false, true, 0.2f, 1, 1452, 2520);
+    stretched_to("a bar right across", false, true, true, -1, 1, 0, 2520);
+    stretched_to("a side panel sliding in", false, true, false, -1.05f, -0.25f, -68, 1020);
+    // (the Pokédex's backdrop: two layers, both larger than or beside the screen, and one that grows by an edge)
+    stretched_to("a backdrop", true, true, true, -1, 1, 0, 2520);
+    stretched_to("the Pokédex's layer that shakes", true, true, true, -1.04f, 0.965f, -50.4f, 2475.9f);
+    stretched_to("the layer under it", true, true, true, -1.16f, 1.16f, -201.6f, 2721.6f);
+    static const float back[][4] = {{-1.04f, -1.0037f, 0.9646f, 1.0037f}, {-1.4871f, -1.01f, 0.5329f, 1.01f}, {-0.9896f, -1.113f, 1.0104f, -0.2241f}};
+    static const float strip[][4] = {{-0.8438f, -0.113f, 1.1562f, 0.1093f}, {-0.7544f, -0.1222f, 1.6377f, 0.1222f}, {-0.7292f, -0.8352f, 1.4208f, -0.7574f}};
+    for (int i = 0; i < 3; i++) {
+        if (!ui_backdrop(back[i], back[i] + 2)) printf("backdrop %d isn't stretched as a whole\n", i), bad++;
+        if (ui_backdrop(strip[i], strip[i] + 2)) printf("strip %d is stretched as a whole\n", i), bad++;
+    }
+    stretched_to("a backdrop still outside", true, true, true, 1.2f, 3.2f, 2772, 5292);
+}
+// ---- drawings larger than the screen (ui_panes.h)
+static void drawings(void) {
+    static const struct { const char *what; unsigned w, h; bool is; int at; } of[] = {
+        {"a dungeon's map", 2160, 2160, true, 0}, {"a character of the donut shop", 1200, 1500, true, 0}, {"the shop's stamp", 600, 600, true, 0},
+        {"a dungeon's map under the minimap's mask", 2160, 2160, true, 1}, {"the colours of a light in the Pokédex", 900, 900, false, 1},
+        {"a backdrop", 1920, 1080, false, 0}, {"a small backdrop", 962, 542, false, 0}, {"a pattern", 240, 240, false, 0},
+        {"a glow", 256, 256, false, 0}, {"a gradient", 512, 512, false, 0}, {"a strip", 512, 16, false, 0}, {"a white fill", 16, 16, false, 0},
+    };
+    for (int i = 0; i < (int)(sizeof of / sizeof *of); i++)
+        if (ui_drawing(of[i].w, of[i].h, of[i].at) != of[i].is) printf("%s: %staken for a drawing\n", of[i].what, of[i].is ? "not " : ""), bad++;
+    // (the grid over the city's map, 17 tiles each way; the lights and the noise in the map's background, a menu's shade)
+    if (!ui_pattern((float[8]){17.06f, 0, 0, 0, 0, -17.06f, 0, 1})) printf("the map's grid is no pattern\n"), bad++;
+    if (ui_pattern((float[8]){1, 0, 0, 0, 0, -1, 0, 1}) || ui_pattern((float[8]){1, 0, 0, 0, 0, -4, 0, 1})) printf("a light or a shade is a pattern\n"), bad++;
+}
+// ---- pictures as large as the screen (ui_panes.h)
+static void screen_pictures(void) {
+    static const struct { const char *what; int format; unsigned w, h; int fit; } of[] = {
+        {"a room behind a shop's menu", 0x42, 1920, 1080, UI_COVERS}, {"the donut shop's kitchen", 0x46, 1920, 1080, UI_COVERS},
+        {"Mable's portrait", 0x4E, 1920, 1080, UI_GOES_ON}, {"a mask", 0x49, 1920, 1080, UI_STRETCHED},
+        {"a mask of two channels", 0x4B, 1920, 1080, UI_STRETCHED}, {"a vignette", 0x49, 960, 540, UI_STRETCHED},
+        {"a white fill", 0x25, 16, 16, UI_STRETCHED}, {"a dungeon's map", 0x42, 2160, 2160, UI_STRETCHED},
+        {"a logo's glow", 0x44, 2860, 1430, UI_STRETCHED}, {"a light", 0x42, 512, 512, UI_STRETCHED},
+    };
+    for (int i = 0; i < (int)(sizeof of / sizeof *of); i++)
+        if (ui_picture_fit(of[i].format, of[i].w, of[i].h) != of[i].fit) printf("%s: %d\n", of[i].what, ui_picture_fit(of[i].format, of[i].w, of[i].h)), bad++;
+    // (a painting's rows 70 to 1007 of 1080 stay in the window, at 2:1, 21:9 and 32:9; a room covers all of them)
+    static const float wide[] = {2, 21 / 9.f, 32 / 9.f};
+    for (int i = 0; i < 3; i++) {
+        float sx = wide[i] * 9 / 16, u = ui_cover(true, sx, 1);
+        if ((540 - 73) * u > 540.5f || u > sx || (i && (540 - 67) * u < 540)) printf("a painting at %.2f:1: %.3f\n", wide[i], u), bad++;
+        if (ui_cover(false, sx, 1) != sx || ui_cover(false, 1, sx) != sx) printf("a room doesn't cover %.2f:1\n", wide[i]), bad++;
+    }
+    // (Mable at 4:3: 1440 by 1080, the 16:9 box 810 high from 135 on. Her pane fills the window, her picture stays in the box)
+    float u[140] = {0}, was[2] = {135, 810}, now[2] = {0, 1080};
+    u[16] = u[21] = 1, u[28] = 1, u[33] = -1;
+    for (int n = 0; n < 2; n++)
+        for (int i = 0; i < 4; i++) u[56 + 16 * n + 4 * i] = (float)(i & 1), u[57 + 16 * n + 4 * i] = (float)(i >> 1);
+    if (ui_image_stays(u, 0, 1, was, now)) printf("a picture that fills its pane is taken for a shade's\n"), bad++;
+    if (!ui_image_stays(u, 2, 1, was, now)) printf("a picture doesn't go on\n"), bad++;
+    for (int n = 0; n < 2; n++)
+        for (int i = 0; i < 4; i++) {
+            float y = i >> 1 ? 1 + 1 / 6.f : -1 / 6.f;
+            if (u[56 + 16 * n + 4 * i] != (float)(i & 1) || fabsf(u[57 + 16 * n + 4 * i] - y) > 0.001f) printf("image %d, corner %d: %.3f\n", n, i, u[57 + 16 * n + 4 * i]), bad++;
+        }
+}
 // ---- letters and logos as wide as a backdrop (ui_panes.h), by their image and how often it lies on the pane
 static void pictures(void) {
     static const struct { const char *name; unsigned w, h; float across, down; bool picture; } c[] = {
@@ -58,6 +153,8 @@ static void pictures(void) {
         {"a line behind a battle's VS", 980, 444, 1, 1, true},
         // (the opening's logo: its colours are 2.12 high, the red, green and blue layers over them 1.92, and its glow grows from
         // 1.93 to 1.99 of the screen's 2)
+        {"the blur behind a battle's VS", 510, 346, 1, 1, true},
+        {"the Royale menu's soft light", 404, 286, 1, 1, false},
         {"a logo's colours", 2860, 1430, 1, 1, true},
         {"its layers and its glow", 2600, 1300, 1, 1, true},
         {"the title's glow", 256, 256, 1, 1, false},
@@ -108,7 +205,7 @@ static void images(void) {
             float now[2] = {720 + (was[0] - 720) * 4 / 3, was[1] * 4 / 3};  // (a 4:3 window, 1920x1440)
             float u[140] = {[16] = 1, [21] = 1, [28] = c[i].x, [33] = c[i].y, [35] = 1, [60] = R, [65] = R, [68] = R, [69] = R}, old[140];
             memcpy(old, u, sizeof u);
-            bool stays = ui_image_stays(u, axis, was, now), want = c[i].stays && fabsf(m) > 1.01f;
+            bool stays = ui_image_stays(u, 0, axis, was, now), want = c[i].stays && fabsf(m) > 1.01f;
             if (stays != want || (!want && memcmp(old, u, sizeof u))) printf("%s, axis %d: %d\n", c[i].name, axis, stays), bad++;
             for (int y = 100; want && y < 1440; y += 200) {
                 float p = (y - now[0]) / now[1], q = (y - was[0]) / was[1];
@@ -120,7 +217,7 @@ static void images(void) {
             }
         }
     float turned[140] = {[16] = -1, [21] = -1, [28] = 1, [33] = 10, [60] = 1, [65] = 1, [68] = 1, [69] = 1}, a[2] = {0, 1080}, b[2] = {-180, 1440};
-    if (ui_image_stays(turned, 1, a, b)) printf("a turned shade's image\n"), bad++;
+    if (ui_image_stays(turned, 0, 1, a, b)) printf("a turned shade's image\n"), bad++;
 }
 // ---- what layouts.c asks from the rest of the runtime
 volatile bool g_rec_note;
@@ -301,6 +398,12 @@ static void run(const char *name, const Case *c, int n) {
 
 int main(void) {
     panels();
+    characters();
+    fills();
+    bands();
+    screen_pictures();
+    drawings();
+    stretches();
     pictures();
     windows();
     images();
