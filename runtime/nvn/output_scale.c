@@ -553,9 +553,10 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     // Late frames, and the GPU is the reason: busy for most of them, or - with vsync - its work alone takes longer than a frame may
     // (18 ms at 60 Hz wait for the next refresh: of 33 ms that looks half idle)
     g_proof = gpu && late && avg_gpu > DYN_FULL * interval;
+    // (vsync not known: only what is longer than a frame may be, at any rate)
     const double beat = waits ? g_refresh : interval;
     const bool beats = med > 1.5 * beat && fabs(med - round(med / beat) * beat) < 0.06 * beat;  // (frames that wait for the display)
-    const bool why = busy > DYN_WHY || (beats && avg_gpu > budget && waits);
+    const bool why = busy > DYN_WHY || (waits ? beats && avg_gpu > budget : avg_gpu > interval);
     if (gpu) dyn_learn(G, avg_gpu, interval, now, late);
     // (a clock that follows the load doesn't leave a GPU like this for long)
     g_light = gpu && !late && g_dyn < 1 && busy > 0.5 && busy < 0.8 ? g_light + 1 : 0;
