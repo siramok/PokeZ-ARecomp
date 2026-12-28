@@ -2807,6 +2807,23 @@ static void display_size(int *w, int *h, int *hz) {
     *w = (int)(dm->w * d + .5f), *h = (int)(dm->h * d + .5f), *hz = (int)(dm->refresh_rate + .5f);
 }
 
+// ... and the sizes it reports, for F1 > Resolution (settings.c). Nothing is switched to them
+static void display_sizes(void) {
+    static int sizes[MAX_DISPLAY_MODES][2];
+    int w = 0, h = 0, hz = 0, n = 0, count = 0;
+    display_size(&w, &h, &hz);
+    SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(SDL_GetDisplayForWindow(window), &count);
+    for (int i = 0; modes && i < count && n < MAX_DISPLAY_MODES; i++) {
+        const float d = modes[i]->pixel_density > 0 ? modes[i]->pixel_density : 1;
+        const int mw = (int)(modes[i]->w * d + .5f), mh = (int)(modes[i]->h * d + .5f);
+        int k = 0;
+        while (k < n && (sizes[k][0] != mw || sizes[k][1] != mh)) k++;
+        if (k == n) sizes[n][0] = mw, sizes[n][1] = mh, n++;
+    }
+    SDL_free(modes);
+    settings_display(w, h, (const int (*)[2])sizes, n);
+}
+
 // This PC's recommended video settings (settings.c): applied at the first start, offered to older settings files. After
 // vk_dlaa_init: only then it is known whether DLSS runs
 static void recommend_video(void) {
@@ -3016,6 +3033,7 @@ int ui_run(void) {
                 if (hz) mhz = (uint32_t)atoi(hz) * 1000;
                 g_display_mhz = swapchain_synced ? mhz : 0;
                 g_display_any_mhz = mhz;
+                display_sizes();
                 if (settings_deck_model()) {  // (docked or undocked meanwhile)
                     int dw = 0, dh = 0, dhz = 0;
                     display_size(&dw, &dh, &dhz);

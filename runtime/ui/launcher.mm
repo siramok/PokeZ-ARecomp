@@ -2724,9 +2724,18 @@ static int size_lines(int size, bool whole) {
     return size == RES_X15 ? base * 3 / 2 : size >= 1 && size <= 4 ? base * size : 0;
 }
 // Resolution as in F1, with its size on this display: "Native (2560 x 1440)", "2x (3840 x 2160)"
-static std::string size_text(int size, bool whole) {
+static std::string size_text(int size, bool whole, bool mine = false) {
     const VideoRec *r = &g_video_rec;
     if (size == RES_DYNAMIC) return TR("Dynamic", "Dinâmica");
+    if (mine && (size == RES_PCT || (g_settings.res_w && (size == RES_MATCH || size == RES_Q75 || size == RES_Q50 || size == RES_Q25)))) {
+        int w = r->w, h = r->h, bw, bh;  // (F1's Resolution and Render scale)
+        const bool small = settings_res_box(w, h, &bw, &bh);
+        if (small) w = bw, h = bh;
+        const int pct = settings_render_pct(size);
+        const std::string dims = std::to_string(w * pct / 100) + " x " + std::to_string(h * pct / 100);
+        if (small && pct == 100) return dims;
+        return (pct == 100 ? std::string(TR("Native", "Nativa")) : std::to_string(pct) + "%") + " (" + dims + ")";
+    }
     const int lines = size_lines(size, whole), pct = size == RES_Q75 ? 75 : size == RES_Q50 ? 50 : size == RES_Q25 ? 25 : 100;
     const int h = lines ? lines : r->h * pct / 100, w = lines ? (lines * r->w + r->h / 2) / r->h : r->w * pct / 100;
     const std::string name = lines || pct < 100 ? settings_res_name(size) : TR("Native", "Nativa");
@@ -2763,7 +2772,7 @@ static bool video_prompt(float s) {
                 ImGui::TableNextColumn(), ImGui::TextDisabled("%s", mine.c_str());
             };
             row("", TR("Recommended", "Recomendado"), TR("Now", "Agora"));
-            row(TR("Resolution", "Resolução"), size_text(r->size, r->share == 100), size_text(now.size, now.share == 100));
+            row(TR("Resolution", "Resolução"), size_text(r->size, r->share == 100), size_text(now.size, now.share == 100, true));
             row("Upscaling", up_text(r->up, r->share, false), up_text(now.up, now.share, false));
             row(TR("Frame limit", "Limite de quadros"), fps_text(r->fps), fps_text(now.fps));
             ImGui::EndTable();
@@ -3070,6 +3079,13 @@ static std::string video_summary(bool any_rate) {
     const VideoChoice c = settings_video_now(any_rate);
     int lines = size_lines(c.size, c.share == 100);
     if (c.size == RES_MATCH && g_settings.fullscreen && g_video_rec.known) lines = g_video_rec.h;
+    // (F1's Resolution and Render scale: in lines where the size is known)
+    int bw, bh, nh = g_video_rec.known ? g_video_rec.h : 0;
+    const bool small = g_video_rec.known && settings_res_box(g_video_rec.w, g_video_rec.h, &bw, &bh);
+    if (small) nh = bh;
+    if ((c.size == RES_PCT || (small && (c.size == RES_MATCH || c.size == RES_Q75 || c.size == RES_Q50 || c.size == RES_Q25))) &&
+        (small || g_settings.fullscreen))
+        lines = nh * settings_render_pct(c.size) / 100;
     const std::string size = lines ? lines == 2160 ? "4K" : lines == 4320 ? "8K" : std::to_string(lines) + "p"
                            : c.size == RES_DYNAMIC ? TR("Dynamic", "Dinâmica") : c.size == RES_MATCH ? TR("Native", "Nativa")
                            : settings_res_name(c.size);

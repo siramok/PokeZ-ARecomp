@@ -12,7 +12,8 @@ static inline int hud_width_for(int setting, float wide) {
     return setting != HUD_WIDTH_AUTO ? setting : wide < 0.99f ? 100 : 0;
 }
 enum { ASPECT_AUTO = 0, ASPECT_ORIGINAL = 1, ASPECT_4_3 = 2, ASPECT_16_10 = 3, ASPECT_21_9 = 4 };
-enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13 };
+enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13,
+       RES_PCT = 14 /* render_pct */ };
 // (11 was 67% of the display: larecomp.ini "67%" now loads as RES_Q75)
 enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* Windows: AMD FSR 1 */,
        UPSCALE_DLSS = 3 /* Windows, Linux: NVIDIA DLSS (vulkan/dlaa.c), the scene at dlss_render% */ };
@@ -61,7 +62,12 @@ typedef struct {
                          // HUD_WIDTH_AUTO (ini: auto)
     bool hud_zero_old;   // the 0 is from before Auto existed, and no 2.0.2 game has been seen yet (settings_hud_game)
     bool fullscreen;
-    int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display)
+    // F1 > Resolution and Render scale: the size drawn is the one times the other
+    int res_w, res_h;    // Resolution: a smaller size the display reports, 0 x 0: Native. Kept while this display or shape
+                         // doesn't have it (Native then: settings_res_box)
+    int res_mode;        // Render scale: RES_MATCH (100%), RES_Q75/50/25, RES_PCT (render_pct), RES_DYNAMIC. From an older
+                         // file 1..4 and RES_X15 too, N x the Switch's 1080p whatever Resolution is, until a row is changed
+    int render_pct;      // RES_PCT: percent of Resolution's width and height
     int out_mode;        // RES_MATCH, 1..4, RES_X15: the size DLSS / FSR rebuild the picture at, in place of res_mode while one
                          // of them does (F1 Output resolution)
     bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
@@ -289,6 +295,19 @@ bool settings_deck_matches(void);  // all of them are set
 void settings_deck_enter(void);    // the menu's preset row: applied, what they replace remembered ...
 void settings_deck_leave(void);    // ... and put back as the row moves on
 const char *settings_res_name(int res_mode);
+// The display's size in pixels and the sizes it reports (SDL_GetFullscreenDisplayModes), as often as they are looked at
+#define MAX_DISPLAY_MODES 256
+void settings_display(int w, int h, const int (*modes)[2], int n);
+// Resolution's sizes below Native for a picture of w x h (Native) on that display, largest first: of its shape, inside it,
+// not under about half the display's height
+int settings_res_sizes(int w, int h, int (*out)[2], int most);
+// The chosen Resolution, if this display and shape have it, in a picture whose Native is w x h; else false (Native)
+bool settings_res_box(double w, double h, int *bw, int *bh);
+bool settings_native(int *w, int *h);  // Native on this display (false: not known)
+// The most lines a 3x or 4x of an older file comes to: 200% of the display's picture (0: the display is not known)
+int settings_res_most_lines(void);
+int settings_render_pct(int mode);  // Render scale's percent for RES_MATCH, RES_Q*, RES_PCT (else 100)
+void settings_render_set(int pct);  // ... and the other way (never "auto" again)
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise
 // An integrated GPU (as settings_resolve_defaults was told): the fixed 1x renders 1280x720 there, what the game itself

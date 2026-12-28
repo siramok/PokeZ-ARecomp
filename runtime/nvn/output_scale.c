@@ -23,6 +23,9 @@
 
 extern bool g_za_frame_hook;  // (hle/framepace.c) the game is Pokémon Z-A
 extern bool am_handheld(void);  // (services/am.c) the mode the game was told
+// (runtime/settings.c: weak, tools/test_dynres.c is built without it)
+extern bool settings_res_box(double w, double h, int *bw, int *bh) __attribute__((weak));
+extern int settings_res_most_lines(void) __attribute__((weak));
 
 #define MAX_TEX 16384.0
 
@@ -730,21 +733,27 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     const bool up = vk_taa_upscaling && vk_taa_upscaling();
     g_up = up;
     int mode = up ? g_settings.out_mode : g_settings.res_mode;
+    // F1 > Resolution below Native: the picture is drawn at it and enlarged. An Output resolution of its own (upscaling) and
+    // an older file's N x go their own way
+    int box_w = 0, box_h = 0;
+    const bool small = !(mode >= 1 && mode <= 8) && mode != RES_X15 && settings_res_box && settings_res_box(dw, dh, &box_w, &box_h);
     // The user changed a setting that changes the GPU's load (the menu, the start screen; Dynamic's own steps are g_dyn,
     // not a setting): the frame pacer's 30 fps hold and backoff were learned under the old load (pace.c).
-    static int p_mode = -1, p_ups, p_aa;
+    static int p_mode = -1, p_ups, p_aa, p_box, p_pct;
     if (p_mode >= 0) {
         extern void pace_settings_changed(const char *what);
-        if (mode != p_mode) pace_settings_changed("resolution");
+        if (mode != p_mode || (small ? box_h : 0) != p_box || (mode == RES_PCT && g_settings.render_pct != p_pct))
+            pace_settings_changed("resolution");
         else if (g_settings.upscaler != p_ups) pace_settings_changed("upscaler");
         else if (g_settings.antialias != p_aa) pace_settings_changed("anti-aliasing");
     }
-    p_mode = mode, p_ups = g_settings.upscaler, p_aa = g_settings.antialias;
+    p_mode = mode, p_ups = g_settings.upscaler, p_aa = g_settings.antialias, p_box = small ? box_h : 0, p_pct = g_settings.render_pct;
     if (forced > 0) h = forced;
     else if (mode >= 1 && mode <= 8) h = mode == 1 && g_gpu_integrated && !up && !hh ? 720 / 1080.0 : mode;
     else if (mode == RES_X15) h = 1.5;  // (between 1x and 2x: most of 2x's smoothing for about half its cost)
     else {
         h = reshape ? dh / 1080.0 : fit;  // Match display
+        if (small) h = fmin(h, box_h / 1080.0);
         if (hh) h *= 1080.0 / 720.0;
         if (mode == RES_DYNAMIC) {
             static double pinned = -1;
@@ -755,7 +764,11 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
         else if (mode == RES_Q75) h *= 0.75;
         else if (mode == RES_Q25) h *= 0.25;
         else if (mode == RES_Q50) h *= 0.5;
+        else if (mode == RES_PCT) h *= g_settings.render_pct / 100.0;
     }
+    // (an older file's 3x and 4x: no more than 200% of a small display)
+    if (!(forced > 0) && !up && mode >= 3 && mode <= 8 && settings_res_most_lines && settings_res_most_lines() > 0)
+        h = fmin(h, settings_res_most_lines() / (hh ? 720.0 : 1080.0));
     h = fmax(h, 0.1);  // (.25x of a small window)
     g_dyn_up = up && vk_taa_dynamic && vk_taa_dynamic();
     if (g_dyn_up) dyn_update(now, game_ms, win_ms, h * (hh ? 720 : 1080));  // (output_scale_up_share)

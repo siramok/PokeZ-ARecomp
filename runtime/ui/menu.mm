@@ -1522,7 +1522,7 @@ static void rows_hd_pack(bool in_game, bool la) {
     }
 }
 
-#include "menu_video.h"  // (Resolution, Upscaling, View distance and the graphics preset)
+#include "menu_video.h"  // (Resolution, Upscaling, Render scale, View distance and the graphics preset)
 
 static void row_smaa(bool in_game, bool la) {
     (void)in_game, (void)la;
@@ -1846,6 +1846,7 @@ static void page_display(bool in_game, bool la) {
     rows_hdr(in_game, la);
     opt_section(TR("Performance", "Desempenho"));
     rows_upscaling(in_game, la);
+    row_render_scale(in_game, la);
     row_frame_rate(in_game, la);
     rows_frame_gen(in_game, la);
     row_reflex(in_game, la);
