@@ -61,7 +61,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - Output resolution: your display's own or a smaller size it reports, and Render scale from 50% to 200% of it (with
   upscaling: what the upscaler puts out)
 - Dynamic resolution lowers the size only as far as your graphics card needs to hold the FPS limit, down to a minimum you
-  choose. It works on its own and with DLSS and FSR, also with frame generation
+  choose. It works on its own and with DLSS, FSR and XeSS, also with frame generation
 - V-Sync (Off / On / Fast, those your graphics card offers); try On if the frame rate looks uneven
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
 - Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of
@@ -73,6 +73,9 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - AMD FSR 3.1 (temporal), on Windows and Linux
 - Optional AMD FSR 4.1.2 temporal upscaling on Linux with a user-supplied FidelityFX provider (RDNA4; see
   [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
+- Intel XeSS upscaling on Windows, for many newer cards of any brand (Vulkan): put Intel's `libxess.dll` (not included; it is
+  `bin/libxess.dll` in the [XeSS SDK](https://github.com/intel/xess/releases)) next to `lasrecomp.exe`. It needs Microsoft's
+  [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64), 14.40 or newer
 - HDR output (HDR10 / scRGB)
 - Ambient occlusion (GTAO), indirect light (screen-space GI), soft sun shadows, contact shadows and water
   reflections
@@ -549,4 +552,6 @@ included; NVIDIA, DLSS, DLAA and Reflex are trademarks of NVIDIA Corporation. NV
 (`runtime/nvn/vulkan/framegen_glsl.h`) are mkw-recomp's too, after
 [SkyboundTotk](https://github.com/NotRexed/SkyboundTotk)'s (MIT, © 2026 Adrià, © 2026 NotRexed; the notice is in the
 file). DLSS Frame Generation (`dlaa.c` as well) follows mkw-recomp's `vk_temporal.c`; `nvngx_dlssg.dll` is NVIDIA's (same
-license as `nvngx_dlss.dll`) and isn't included either.
+license as `nvngx_dlss.dll`) and isn't included either. XeSS upscaling (`runtime/nvn/vulkan/xess.c`) uses Intel's
+`libxess.dll` (Intel Simplified Software License), which isn't included, nor is any header of Intel's; Intel and XeSS are
+trademarks of Intel Corporation.
