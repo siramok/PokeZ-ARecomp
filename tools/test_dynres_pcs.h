@@ -3,7 +3,7 @@
 // LOOSENED marks a limit that was set tighter before the controller was run against it, with the first value and the reason.
         // --- the clock follows, no Steam Deck
         // 18 ms of work with vsync: every frame waits for the second refresh, and its times fill two thirds of it
-        // LOOSENED steps 1.5 -> 2: it takes 1.5. The next size up is tried after 15, 30, 60 and 120 s, since a clock that follows
+        // LOOSENED steps 1.5 -> 2: it takes 1.5. The next size up is tried after 30, 60 and 120 s, since a clock that follows
         // the load doesn't show that it can't fit; each try is two changes
         {.name = "60 Hz vsync, 18 ms, clock follows", .a = 3, .b = 15, .hz = 60, .fifo = 1, .limit = 60, .secs = 180, .lowest = 0.75, .highest = 0.95, .fps_min = 57, .steps = 2},
         {.name = "60 Hz vsync, 18 ms, times hold", .a = 3, .b = 15, .hz = 60, .fifo = 1, .limit = 60, .holds = 1, .secs = 180, .lowest = 0.75, .highest = 0.95, .fps_min = 58, .steps = 1},
@@ -19,14 +19,12 @@
         {.name = "CPU 10 ms, GPU 8 ms, 165 Hz with vsync, times hold", .a = 2, .b = 6, .hz = 165, .fifo = 1, .cpu = 10, .holds = 1, .secs = 300, .lowest = 0.95, .fps_min = 80, .steps = 2},
         // an RTX 4070 with a Ryzen 7 9800X3D at 4K with DLSS, as measured: 11.6 ms at 1.00, 8.3 at 0.70, 6.6 at 0.50, and the CPU at 9.5. No
         // size reaches 165, and one under 0.70 gains nothing
-        // LOOSENED lowest 0.65 -> 0.55, end 0.7 -> 0.6, for a fault that is still there: while frames stay late, every step down is compared
-        // with the first one's frame time (g_fall_f, here 12 ms at 1.00), so one from 0.70 to 0.60 that gains nothing isn't seen as such. In
-        // the game it stayed at 0.50 where 0.60 is as fast. Beginning the comparison anew at a raise reaches 0.7 and more, but then the size
-        // changes 7 times a minute, here and in "4K SMAA + FSR 1"
-        {.name = "limit 165 out of reach, CPU 9.5 ms, GPU 11.6 ms, times hold", .a = 1, .b = 6.7, .up = 3.9, .hz = 165, .limit = 165, .cpu = 9.5, .holds = 1, .secs = 240, .lowest = 0.55, .end = 0.6, .highest = 0.9, .fps_min = 95, .steps = 2},
+        // LOOSENED steps 2 -> 3.5: it takes 3.3 in these four minutes and 1.6 after that, for 0.80 instead of the 0.60 it stayed at before. Which size
+        // is the largest that is as fast shows only by trying the next one, and a smaller one now and then
+        {.name = "limit 165 out of reach, CPU 9.5 ms, GPU 11.6 ms, times hold", .a = 1, .b = 6.7, .up = 3.9, .hz = 165, .limit = 165, .cpu = 9.5, .holds = 1, .secs = 240, .lowest = 0.65, .end = 0.7, .highest = 0.9, .fps_min = 95, .steps = 3.5},
         // the CPU's part ends after 100 s: then the GPU is the reason, and must be seen as it
         // LOOSENED steps 2.5 -> 3.5: it takes 3.3. While the CPU is the limit such a GPU looks full too, so a smaller size is tried
-        // and taken back (3, 35 and 96 s: two changes each); then the real descent and two tries of the next size
+        // and taken back (two changes each time); then the real descent and two tries of the next size
         {.name = "limit 60, CPU 25 ms until 100 s, then GPU 20 ms, clock follows", .a = 3, .b = 17, .hz = 144, .limit = 60, .cpu = 25, .cpu_until = 100, .secs = 200, .lowest = 0.8, .fps_min = 47, .steps = 3.5},
         {.name = "limit 60, CPU 25 ms until 100 s, then GPU 20 ms, times hold", .a = 3, .b = 17, .hz = 144, .limit = 60, .cpu = 25, .cpu_until = 100, .holds = 1, .secs = 200, .lowest = 0.8, .fps_min = 47, .steps = 1.5},
         // a limiter outside the game, under the game's own
@@ -34,12 +32,10 @@
         {.name = "limit 60, limited to 40 outside, times hold", .a = 2, .b = 9, .hz = 144, .limit = 60, .outside = 40, .holds = 1, .secs = 180, .lowest = 0.99, .fps_min = 39, .steps = 0},
         // --- high frame rates
         {.name = "limit 120 on 165 Hz, fits (6 ms), times hold", .a = 1, .b = 5, .hz = 165, .limit = 120, .holds = 1, .secs = 120, .lowest = 1, .fps_min = 118, .steps = 0},
-        // LOOSENED lowest 0.7 -> 0.69: it settles at the 0.70 step, and the mean came out a rounding error under 0.7. (0.80 would need
-        // 89% of the frame's time in the swing's peak, over the 87% it keeps to)
-        {.name = "limit 120 on 165 Hz, 10 ms, times hold", .a = 1.5, .b = 8.5, .hz = 165, .limit = 120, .holds = 1, .wobble = 0.05, .secs = 240, .lowest = 0.69, .highest = 0.9, .fps_min = 117, .steps = 1.5},
+        {.name = "limit 120 on 165 Hz, 10 ms, times hold", .a = 1.5, .b = 8.5, .hz = 165, .limit = 120, .holds = 1, .wobble = 0.05, .secs = 240, .lowest = 0.7, .highest = 0.9, .fps_min = 117, .steps = 1.5},
         {.name = "limit 144 with vsync, 8.5 ms, times hold", .a = 1.5, .b = 7, .hz = 144, .fifo = 1, .limit = 144, .holds = 1, .wobble = 0.05, .secs = 240, .lowest = 0.65, .highest = 0.9, .fps_min = 140, .steps = 1.5},
         // LOOSENED steps 1.5 -> 2: it takes 1.6. At 0.70 the GPU is 85-90% busy, just as one whose clock follows would look, so what it
-        // is stays open and the next size is tried after 15, 30, 60 and 120 s
+        // is stays open and the next size is tried after 30, 60 and 120 s
         {.name = "uncapped at 165 Hz with G-SYNC, 9 ms, times hold", .a = 1.5, .b = 7.5, .hz = 165, .fifo = 1, .vrr = 1, .holds = 1, .wobble = 0.05, .secs = 240, .lowest = 0.55, .highest = 0.85, .fps_min = 160, .steps = 2},
         {.name = "uncapped at 165 Hz with G-SYNC, 9 ms, clock follows", .a = 1.5, .b = 7.5, .hz = 165, .fifo = 1, .vrr = 1, .wobble = 0.05, .secs = 240, .lowest = 0.55, .highest = 0.85, .fps_min = 157, .steps = 3},
         {.name = "uncapped at 165 Hz with G-SYNC, fits (4.5 ms)", .a = 1, .b = 3.5, .hz = 165, .fifo = 1, .vrr = 1, .holds = 1, .secs = 120, .lowest = 1, .fps_min = 163, .steps = 0},
@@ -61,10 +57,11 @@
         // (most of the load is fixed: the size comes back up all the same once the scene is lighter)
         {.name = "half of the load fixed, a heavy scene from 20 s to 50 s, times hold", .a = 3.5, .b = 5, .up = 2.5, .hz = 60, .limit = 60, .holds = 1, .heavy_at = 20, .heavy = 1.7, .heavy_until = 50, .secs = 240, .lowest = 0.85, .fps_min = 58, .steps = 3},
         // frame generation at 165 Hz: a real frame every second refresh, the limit isn't a whole number
-        // LOOSENED lowest 0.7 -> 0.69: as "limit 120 on 165 Hz, 10 ms" (since then it reaches 0.78)
-        {.name = "frame generation 2x at 165 Hz, 13.5 ms, times hold", .a = 3, .b = 10.5, .hz = 165, .limit = 82.5, .holds = 1, .wobble = 0.05, .secs = 240, .lowest = 0.69, .highest = 0.95, .fps_min = 80.5, .steps = 1.5},
+        {.name = "frame generation 2x at 165 Hz, 13.5 ms, times hold", .a = 3, .b = 10.5, .hz = 165, .limit = 82.5, .holds = 1, .wobble = 0.05, .secs = 240, .lowest = 0.7, .highest = 0.95, .fps_min = 80.5, .steps = 1.5},
         // --- heavy moments of 1 to 8 s every 4 to 45 s
-        {.name = "limit 60, heavy moments (x1.6), clock follows", .a = 2, .b = 11, .hz = 144, .limit = 60, .burst = 1.6, .burst_len = 8, .burst_every = 45, .secs = 480, .lowest = 0.8, .fps_min = 58, .steps = 6},
+        // LOOSENED lowest 0.8 -> 0.77: 0.81, on a Steam Deck 0.78 (it was 0.86). The price of a calm picture: a size that keeps failing is tried
+        // again after 30 s, then 60, 120 and 240, and a clock that follows the load doesn't show that the heavy moment is over
+        {.name = "limit 60, heavy moments (x1.6), clock follows", .a = 2, .b = 11, .hz = 144, .limit = 60, .burst = 1.6, .burst_len = 8, .burst_every = 45, .secs = 480, .lowest = 0.77, .fps_min = 58, .steps = 6},
         {.name = "limit 60, heavy moments (x1.6), times hold", .a = 2, .b = 11, .hz = 144, .limit = 60, .holds = 1, .burst = 1.6, .burst_len = 8, .burst_every = 45, .secs = 480, .lowest = 0.75, .fps_min = 58, .steps = 5},
         {.name = "limit 60 at the edge, wandering +-12%, clock follows", .a = 2, .b = 14.5, .hz = 144, .limit = 60, .wander = 0.12, .secs = 480, .lowest = 0.75, .fps_min = 57.5, .steps = 4},
         {.name = "limit 60 at the edge, wandering +-12%, times hold", .a = 2, .b = 14.5, .hz = 144, .limit = 60, .wander = 0.12, .holds = 1, .secs = 480, .lowest = 0.7, .fps_min = 58, .steps = 2},

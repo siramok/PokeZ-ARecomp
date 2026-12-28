@@ -5,6 +5,7 @@
 // frames waiting for the display (fifo, as on Windows' Intel driver) it lasts the next multiple of 16.7 ms, with
 // mailbox max(16.7, G + W). Cases from an Intel UHD 770 (Field, Dynamic): G and W as measured at the factor it sat at.
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -292,9 +293,7 @@ int main(int argc, char **argv) {
     case 14: check(near(r.hold_end, 30) && r.fps_end > 28 && r.changes_last60 <= 2 && r.back30_t > 0 && r.back30_t < 154,
                    "G x1.8 then back: 20, then 30 within a few seconds"); break;
     case 15: check(near(r.hold_end, 20) && r.fps_end > 19 && r.hold_changes <= 5, "G x2.2 +-15%: 20, no hunting"); break;
-    // LOOSENED 4 -> 6 changes in 6 min, when raises began to go by the heaviest of the last 15 s and a size that shouldn't fit was tried
-    // once a minute at most: 0.9 a minute instead of 0.5, for a mean factor of 0.84 instead of 0.85, so nothing was won here
-    case 16: check(r.changes_settled <= 6 && r.fps_end > 58, "edge at 1.00 wandering: a few changes in 6 min"); break;
+    case 16: check(r.changes_settled <= 4 && r.fps_end > 58, "edge at 1.00 wandering: a few changes in 6 min"); break;
     case 17: check(r.changes_settled <= 8 && r.fps_end > 58, "edge at 0.80 wandering: a few changes in 6 min"); break;
     case 18: check(r.fps_end > 58 && r.hold_end == 0 && r.hold_t < 150, "iGPU clock lock-in: back to 60 after the heavy stretch"); break;
     // (held 30 in a smaller window: the hold goes on - or 60 fits at the window's floor now, found by a probe)
@@ -307,9 +306,7 @@ int main(int argc, char **argv) {
     case 22: check(r.f_after >= 0.5 && r.fps_end > 58, "4K floor to a 1440 window: the same render height at once"); break;
     case 23: check(r.f_end == 1.0 && r.changes_settled == 0, "limit 45, fits: the display's own resolution"); break;
     case 24: check(r.f_end >= 0.75 && r.f_end <= 0.95 && r.fps_end > 43.5 && r.changes_last60 <= 3, "limit 45, too heavy: one step under it, steady"); break;
-    // LOOSENED 0 -> 2 changes in the last 60 s, not on a Steam Deck: any other PC has to find out first that the clock follows, tries
-    // the next size while it is still heavy (31 s), and so comes back 15 s after the stretch ended, not 7
-    case 25: check(r.f_end == 1.0 && r.changes_last60 <= (atoi(argv[1]) >= n ? 0 : 2), "limit 45, after a heavy stretch: back at the display's own"); break;
+    case 25: check(r.f_end == 1.0 && r.changes_last60 == 0, "limit 45, after a heavy stretch: back at the display's own"); break;
     case 26: check(r.f_end >= 0.75 && r.fps_end > 58 && r.changes_last60 <= 3, "limit 60 with 48 fps at 1.00: 60, no lower than needed"); break;
     case 27: check(r.f_end == 1.0 && r.changes_settled == 0, "limit 90, fits: the display's own resolution"); break;
     case 28: check(r.f_min_last60 >= 0.75 && r.fps_end > 43.5 && r.changes_last60 <= 4, "limit 45 at the edge: few steps"); break;
