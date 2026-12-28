@@ -437,7 +437,7 @@ void settings_resolve_defaults(bool integrated) {
 //   High    1920x1080, 60 FPS, or on a faster display the highest of 72, 75, 90, 100 and 120 it shows
 //   Ultra   2880x1620, the display's own rate, 60 at the least
 // (above 60 only with 12 threads. Game versions 1.0.0 and 2.0.0 have 30 and 60: High and Ultra 60, all others 30)
-// A Steam Deck has its own, "Steam Deck" (deck_values): its screen's own size (720 lines on a TV), 60 FPS and the effects it
+// A Steam Deck has its own, "Steam Deck" (deck_values): its screen's own size (720 lines on a TV), 45 FPS and the effects it
 // has room for. By its GPU alone it was Light.
 // All of them in full screen: a new player's 1280x720 window has little to draw, and less with an upscaler.
 // Render scale is always 100%. With DLSS or FSR 3.1 the picture has the display's size and Upscaling mode draws the world
@@ -555,6 +555,9 @@ static void rec_picture(const VideoPc *pc, VideoRec *r) {
     r->up = up, r->share = pct[q];
 }
 
+// The Steam Deck preset's frame limit (deck_values): 45, on the LCD model 40
+static int deck_rate(int deck) { return deck == DECK_LCD ? 40 : 45; }
+
 void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     memset(r, 0, sizeof *r);
     int p = gpu_profile(pc->vendor, pc->integrated, pc->vram, pc->gpu ? pc->gpu : "", pc->game == -1);  // (not known yet: as 2.0.2)
@@ -569,7 +572,7 @@ void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     r->profile = p;
     r->w = pc->w > 0 && pc->h > 0 ? pc->w : 1920, r->h = pc->w > 0 && pc->h > 0 ? pc->h : 1080;
     rec_picture(pc, r);
-    r->fps_any = p == VPROF_LIGHT ? 30 : 60;
+    r->fps_any = p == VPROF_DECK ? deck_rate(pc->deck) : p == VPROF_LIGHT ? 30 : 60;
     r->hz = pc->hz;
     const int hz = frame_rate_own(pc->hz);
     if (room_above_60(pc) && hz > 60) {
@@ -1483,7 +1486,8 @@ bool settings_deck_model(void) { return deck_kind() != DECK_NO; }
 // the tight one: 45 on average, but one of three went down to 43 for seconds at a time. Medium ambient occlusion, the water's
 // depth and light patterns and the 1.5x Draw distance are in that; ambient occlusion costs the most of them. FSR's softer
 // picture gains nothing where the CPU is the limit. People and Pokémon appear from twice as far, no more of them at once than
-// the game's own 20 (hle/characters.c). The limit is 60 now, on both models, because the speed went up since.
+// the game's own 20 (hle/characters.c). The speed went up since: with a limit of 60 the slowest
+// seconds make 51 to 55 fps, so 45 is the one it holds (the LCD model: 40, deck_rate).
 // fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get 30.
 static void deck_values(Settings *s) {
     const bool rec = g_video_rec.known && g_video_rec.profile == VPROF_DECK;  // (else Native: another PC's)
@@ -1491,8 +1495,9 @@ static void deck_values(Settings *s) {
     s->up_dynamic = s->game_drs = false;
     s->taa = TAA_GAME, s->antialias = AA_OFF;
     if (s->upscaler == UPSCALE_DLSS) s->upscaler = UPSCALE_SHARP;  // (it would draw the scene smaller; else only a filter)
-    s->fps60 = s->fps60_lock = false, s->fps_target = 60;
-    s->vsync = VSYNC_ON, s->frame_generation = 0;
+    s->fps60 = s->fps60_lock = false, s->fps_target = deck_rate(deck_kind());
+    // (Fast, the default everywhere: On slows the game with the desktop)
+    s->vsync = VSYNC_FAST, s->frame_generation = 0;
     s->aniso16 = true, s->full_detail = false;
     s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = false, s->contact_shadows = true;
     s->gtao = 2, s->ssgi = 0;
@@ -1521,7 +1526,7 @@ bool settings_deck_matches(void) {
 }
 
 // F1's Graphics preset steps from one to the next, Steam Deck among them, and it alone sets things that aren't the other
-// presets' to put right: 60 fps on a desktop that only went past it. What it replaced comes back when the row moves on.
+// presets' to put right: 45 fps on a desktop that only went past it. What it replaced comes back when the row moves on.
 // (Not after its first start, or in another session: then they are the player's settings, and stay)
 static Settings g_deck_before;
 static __typeof__(g_taken) g_deck_taken;
