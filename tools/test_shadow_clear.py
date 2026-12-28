@@ -14,19 +14,25 @@ ROOT = Path(__file__).resolve().parent.parent
 execc = (ROOT / 'runtime/nvn/vulkan/exec.c').read_text(encoding='utf-8')
 start = execc.index('typedef struct { const uint64_t *h; uint64_t i, n, next; bool loud; } ListAt;')
 section = execc[start:execc.index('static bool heap_whole_userptr(void);', start)]
+start = execc.index('static void pass_size(int *w, int *h) {')
+scissor = execc[start:execc.index('static void apply_scissor(void) {', start)]
 
 # what the stand-in below does as well, and where
 for part in ('    clear_all_layers(cb, minw, minh);\n    rec_CmdBeginRendering(cb, &ri);\n',
-             '    begin_pass();\n    if (pass_deep) depth_layers_drawn();\n',
-             '    if (index < 0 && depth && depth_layers_cleared(dval, ',
+             '    if (pass_deep) depth_layers_drawn();\n',
+             '    if (index < 0 && depth && depth_layers_cleared(dval, rect.extent.width == pass_w && rect.extent.height == pass_h)) return;\n',
              '                list_at[depth + 1] = (ListAt){h, i + 1, r->x[0], r->x[6], r->x[5] != 0};\n',
              '            rt_of(r, &st.rt);\n            rt_rec = p;\n',
              '        list_at[0] = (ListAt){handles, (uint64_t)i + 1, (uint64_t)n, 0, false};\n'):
     assert execc.count(part) == 1, f'exec.c: not there once: {part!r}'
 assert execc.count('clear_rec = p, clear_rt = rt_rec, clear_deep = depth;') == 2
+at = execc.find('static bool depth_can_stay(')
+assert at < 0 or '->layers == 1' in execc[at:execc.index('\n}\n', at)], \
+    'exec.c depth_can_stay: only for depth images of one layer, or a draw sees shadow map layers cleared early (cleared_ahead)'
 
 harness = r'''
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include "rt.h"
 #undef FATAL
@@ -40,36 +46,39 @@ void backend_texture_view_format(NvnTexture *t, uint32_t f) { (void)t; (void)f; 
 // ---- what the section uses of the renderer
 typedef int VkCommandBuffer;
 typedef struct { float depth; uint32_t stencil; } VkClearDepthStencilValue;
+typedef struct { struct { int32_t x, y; } offset; struct { uint32_t width, height; } extent; } VkRect2D;
 typedef struct { int aspect; uint32_t level, levels, layer, layers; } VkImageSubresourceRange;
 enum { VK_IMAGE_ASPECT_COLOR_BIT = 1, VK_IMAGE_ASPECT_DEPTH_BIT = 2, VK_IMAGE_VIEW_TYPE_2D_ARRAY = 5, VK_IMAGE_LAYOUT_GENERAL = 1 };
-typedef struct { int image, aspect, base_type; uint32_t width, height, layers, levels, samples; bool scalable; uint8_t blank; float blank_val; } TexBackend;
+typedef struct { int image, aspect, base_type; uint32_t width, height, layers, levels, samples; bool scalable, hd; uint8_t blank; float blank_val; } TexBackend;
 typedef struct {
     NvnTexture *color[8]; NvnTextureView cview[8]; uint8_t has_cview[8]; int ncolor;
     NvnTexture *depth; NvnTextureView dview; uint8_t has_dview;
 } RtState;
 static struct { RtState rt; int32_t scissor[1][4]; } st;
 static uint32_t pass_w, pass_h, pass_layers;
+static float pass_sx = 1, pass_sy = 1, vp_sx = 1, vp_sy = 1, vp_ox, vp_oy;
 static uint64_t at_once;
 static void rec_CmdClearDepthStencilImage(VkCommandBuffer cb, int image, int layout, const VkClearDepthStencilValue *v, uint32_t n, const VkImageSubresourceRange *r);
 static void vk_full_barrier(VkCommandBuffer cb) { (void)cb; at_once++; }
 #undef LOG
 #define LOG(...) ((void)0)
 SECTION
-
-// ---- the stand-in: images of 2 x 2 texels
-enum { SHADOW, IDS, SHADOW2, CUBE, DEPTH, SCENE, NTEX, W = 2 };
-static const uint8_t nlayers[NTEX] = {3, 3, 3, 6, 1, 1};
+PASS_SIZE_ON
+// ---- the stand-in: images of 2 x 2 texels, all of one level
+enum { SHADOW, IDS, SHADOW2, CUBE, DEPTH, SCENE, FLAT, NTEX, W = 2 };
+static const uint8_t nlayers[NTEX] = {3, 3, 3, 6, 1, 1, 1};
 static NvnTexture tex[NTEX];
 static TexBackend back[NTEX];
 static uint64_t px[NTEX][8][W * W], seen = 1;
 static uint64_t bound;  // the texture draws and dispatches sample: its number * 4 + 0 (2D), 1 (array), 2 (cube)
 static bool in_pass, rt_dirty = true, off;
+static float scale = 1;  // what SCENE is drawn at: all of its image or a part (Dynamic, DLSS, FSR)
 
 static uint64_t mix(uint64_t h, uint64_t v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull; return h ^ h >> 29; }
 static uint64_t bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static void rec_CmdClearDepthStencilImage(VkCommandBuffer cb, int image, int layout, const VkClearDepthStencilValue *v, uint32_t n, const VkImageSubresourceRange *r) {
     (void)cb; (void)layout; (void)n;
-    assert(!r->layer && r->layers == nlayers[image]);
+    assert(!r->layer && r->layers == nlayers[image] && (bits(v->depth) == bits(0) || bits(v->depth) == bits(1)));
     for (uint32_t l = 0; l < r->layers; l++) for (int i = 0; i < W * W; i++) px[image][l][i] = bits(v->depth);
 }
 static uint64_t layer_hash(int t, int l) {
@@ -77,11 +86,13 @@ static uint64_t layer_hash(int t, int l) {
     for (int i = 0; i < W * W; i++) h = mix(h, px[t][l][i]);
     return h;
 }
-// what a shader reads: of a bound target a copy of the first layer, or nothing (resolve_feedback, texture_info)
+// what a shader reads: of a bound target a copy of the first layer, or nothing (resolve_feedback, texture_info), but the
+// image itself if its depth is bound with another level
 static uint64_t sample(void) {
     int t = (int)(bound >> 2), kind = bound & 3;
     if (t >= NTEX || (kind == 2 && nlayers[t] < 6)) return 0;
     bool target = &tex[t] == st.rt.depth;
+    if (st.rt.has_dview && (st.rt.dview.setmask & 1) && st.rt.dview.base_level) target = false;
     for (int i = 0; i < st.rt.ncolor; i++) target |= &tex[t] == st.rt.color[i];
     if (target && kind == 1) return 0;
     uint64_t h = 0;
@@ -99,6 +110,7 @@ static void begin_pass(void) {
     if (in_pass && !rt_dirty) return;
     in_pass = true, rt_dirty = false;
     pass_w = pass_h = W, pass_layers = 8;
+    pass_sx = pass_sy = st.rt.ncolor && st.rt.color[0] == &tex[SCENE] ? scale : 1;
     uint32_t n;
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) {
         first_layer(st.rt.color[i], &st.rt.cview[i], st.rt.has_cview[i], &n);
@@ -109,10 +121,12 @@ static void begin_pass(void) {
         if (n < pass_layers) pass_layers = n;
     }
     clear_all_layers(0, pass_w, pass_h);
+    vp_sx = pass_sx, vp_sy = pass_sy, vp_ox = vp_oy = 0;
 }
 static bool inside(int i) {
-    const int32_t *s = st.scissor[0];
-    return i % W >= s[0] && i % W < s[0] + s[2] && i / W >= s[1] && i / W < s[1] + s[3];
+    const VkRect2D r = scissor_rect();
+    int x = i % W - r.offset.x, y = i / W - r.offset.y;
+    return x >= 0 && x < (int)r.extent.width && y >= 0 && y < (int)r.extent.height;
 }
 static void write_target(NvnTexture *t, const NvnTextureView *v, bool has, bool clear, uint64_t what) {
     if (!t) return;
@@ -122,10 +136,9 @@ static void write_target(NvnTexture *t, const NvnTextureView *v, bool has, bool 
 }
 static void clear(int index, bool depth, float val) {
     begin_pass();
-    int n = 0;
-    for (int i = 0; i < W * W; i++) n += inside(i);
-    if (!n) return;
-    if (index < 0 && depth && depth_layers_cleared(val, n == W * W)) return;
+    const VkRect2D rect = scissor_rect();
+    if (!rect.extent.width || !rect.extent.height) return;
+    if (index < 0 && depth && depth_layers_cleared(val, rect.extent.width == pass_w && rect.extent.height == pass_h)) return;
     if (index >= 0) write_target(st.rt.color[index], &st.rt.cview[index], st.rt.has_cview[index], true, bits(val));
     else if (depth) write_target(st.rt.depth, &st.rt.dview, st.rt.has_dview, true, bits(val));
 }
@@ -249,8 +262,9 @@ static void other_list(void) {  // the commands go on in another list now and th
         else deep--, call_kids();
     }
 }
+static uint32_t level;     // the level the targets' views ask for (there is none but 0: vk_render_view takes that)
 static void targets(int color, int depth, int layer, int n) {  // (layer < 0: no views)
-    NvnTextureView v = {.setmask = 2, .min_layer = (uint16_t)layer, .num_layers = (uint16_t)n};
+    NvnTextureView v = {.setmask = level ? 3 : 2, .min_layer = (uint16_t)layer, .num_layers = (uint16_t)n, .base_level = level, .num_levels = level ? 1 : 0};
     uint64_t gc = color < 0 ? 0 : P(&tex[color]), gd = depth < 0 ? 0 : P(&tex[depth]), c = P(&gc), view = P(&v);
     CALL(nvnCommandBufferSetRenderTargets, CB(), color < 0 ? 0 : 1, P(&c), layer < 0 ? 0 : P(&view), depth < 0 ? 0 : P(&gd), layer < 0 ? 0 : view);
 }
@@ -260,7 +274,7 @@ static void scissor(void) {
     CALL(nvnCommandBufferSetScissor, CB(), (uint64_t)s[k][0], (uint64_t)s[k][1], (uint64_t)s[k][2], (uint64_t)s[k][3]);
 }
 static void clear_depth(void) {
-    *(float *)&cpu.v[0] = one_in(25) ? 1 : 0;
+    *(float *)&cpu.v[0] = one_in(25) ? 1 : one_in(25) ? -0.0f : 0;
     CALL(nvnCommandBufferClearDepthStencil, CB(), !one_in(40), 0, 0);
 }
 static void plain(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d) { Snap s = {{CB(), a, b, c, d}, {0}}; record(&cpu, op, 0, &s); }
@@ -272,7 +286,7 @@ static void something(void) {
     case 2: bind(); plain(CMD_DISPATCH, 1, 1, 1, 0); break;
     case 3: { uint64_t a = rnd(NTEX), b = rnd(NTEX); plain(CMD_COPY_TEXTURE_TO_TEXTURE, a, rnd(nlayers[a]), b, rnd(nlayers[b])); break; }
     case 4: targets(SCENE, DEPTH, -1, 0); bind(); a_draw(); break;
-    case 5: targets(one_in(2) ? IDS : one_in(2) ? SCENE : -1, one_in(4) ? SHADOW2 : SHADOW, (int)rnd(4) - 1, (int)rnd(3)); break;
+    case 5: targets(one_in(2) ? IDS : one_in(3) ? SCENE : one_in(2) ? FLAT : -1, one_in(4) ? SHADOW2 : SHADOW, (int)rnd(4) - 1, (int)rnd(3)); break;
     case 6: scissor(); break;
     case 7: clear_depth(); break;
     case 8: plain(CMD_SET_RENDER_ENABLE, 0, 0, 0, 0); a_draw(); if (one_in(2)) clear_depth(); plain(CMD_SET_RENDER_ENABLE, 1, 0, 0, 0); break;
@@ -286,8 +300,10 @@ static void shadow_map(void) {
     const uint8_t *o = order[rnd(8)];
     int depth = one_in(8) ? CUBE : one_in(8) ? SHADOW2 : SHADOW, n = one_in(3) ? 3 : 2;
     bool calm = one_in(2);  // nothing else in between
+    int color = one_in(12) ? SCENE : one_in(12) ? FLAT : IDS, wide = one_in(12) ? 2 : 1;
+    level = one_in(12);
     for (int k = 0; k < n; k++) {
-        targets(IDS, depth, o[k], 1);
+        targets(color, depth, o[k], wide);
         other_list();
         plain(CMD_SET_LINE_WIDTH, 0, 0, 0, 0);
         scissor();
@@ -296,7 +312,9 @@ static void shadow_map(void) {
         if (calm || !one_in(6)) clear_depth();
         for (uint32_t d = rnd(4); d; d--) { if (one_in(2)) bind(); a_draw(); other_list(); if (!calm && one_in(6)) something(); }
         if (!calm && one_in(8)) something();
+        if (one_in(60)) { CALL(nvnCommandBufferBindTexture, CB(), 0, 0, (uint64_t)depth * 4 + 1); other_list(); plain(CMD_DISPATCH, 1, 1, 1, 0); other_list(); }  // (reads all layers between two passes)
     }
+    level = 0;
 }
 
 int main(void) {
@@ -305,10 +323,10 @@ int main(void) {
     pool.storage = P(arena), pool.size = ARENA, pool_guest = P(&pool);
     for (int i = 0; i < NCB; i++) { CALL(nvnCommandBufferInitialize, P(&cbs[i])); CALL(nvnCommandBufferSetMemoryCallback, P(&cbs[i]), 1); }
     for (int i = 0; i < NTEX; i++) {
-        bool d = i != IDS && i != SCENE;
+        bool d = i != IDS && i != SCENE && i != FLAT;
         tex[i] = (NvnTexture){.width = W, .height = W, .backend = &back[i]};
         back[i] = (TexBackend){.image = i, .aspect = d ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, .base_type = nlayers[i] > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : 1,
-                               .width = W, .height = W, .layers = nlayers[i], .levels = 1, .samples = 1, .blank = (uint8_t)((1u << nlayers[i]) - 1)};
+                               .width = W, .height = W, .layers = nlayers[i], .levels = 1, .samples = 1, .scalable = i == SCENE, .blank = (uint8_t)((1u << nlayers[i]) - 1)};
     }
     uint64_t maps = 0;
     for (int batch = 0; batch < 300000; batch++) {
@@ -333,6 +351,7 @@ int main(void) {
         bool each = one_in(10);  // each list a submission of its own (backend_execute)
         for (int i = 0; i < ntop; i++) {
             list_at[0] = each ? (ListAt){0} : (ListAt){top, (uint64_t)i + 1, (uint64_t)ntop, 0, false};
+            scale = mix((uint64_t)batch, (uint64_t)i / 4) & 1 ? 1 : 0.5f;
             run(top[i], 0);
         }
         // (a submission's end: every layer holds what it did, too, as long as its lists were known to belong together)
@@ -341,17 +360,19 @@ int main(void) {
     }
     printf("maps %llu at once %llu\n", (unsigned long long)maps, (unsigned long long)at_once);
 }
-'''.replace('SECTION', section)
+'''.replace('SECTION', section).replace('PASS_SIZE_ON', scissor)
 
 with tempfile.TemporaryDirectory(prefix='pokeza-shadow-clear-') as tmp:
     src, exe = Path(tmp) / 'test.c', Path(tmp) / 'test'
     src.write_text(harness, encoding='utf-8')
     subprocess.run([*shlex.split(os.environ.get('CC', 'clang')), '-std=gnu11', '-O1', '-pthread', '-Wall', '-Wno-unused-function', f'-I{ROOT}/runtime',
-                    str(src), '-o', str(exe)], check=True)
-    each, once = (subprocess.run([str(exe)], check=True, capture_output=True, text=True, env=dict(os.environ, LARECOMP_SHADOW_CLEAR=way)).stdout.split('\n')
-                  for way in ('0', '1'))
+                    str(src), '-o', str(exe), '-lm'], check=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
+    each, once, direct = (subprocess.run([str(exe)], check=True, capture_output=True, text=True, env=env | way).stdout.split('\n')
+                          for way in ({'LARECOMP_SHADOW_CLEAR': '0'}, {}, {'LARECOMP_NO_FEEDBACK': '1'}))
 wrong = next((i for i, (a, b) in enumerate(zip(each[:-2], once)) if a != b), None)
 assert wrong is None, f'a different read or image in submission {wrong}'
 _, maps, _, _, n = once[-2].split()
+assert direct == each, 'LARECOMP_NO_FEEDBACK (a draw reads its own targets): layers cleared early'
 assert each[-2].endswith(' at once 0') and int(n) * 20 > int(maps), (each[-2], once[-2])
 print(f'shadow maps cleared at once: {n} of {maps} in {len(once) - 2} submissions, nothing read differs')

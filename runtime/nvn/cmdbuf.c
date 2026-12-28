@@ -121,9 +121,9 @@ static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
         guest_call(c, cb->callback);
         memcpy(c->x, saved, sizeof saved);
     }
+    if (cb->mark && !cmd_in_pass(op)) cb->mark[-1] = 1;
     CmdRec *r = raw_rec(cb->mem + cb->used, op, size);
     cb->used += size;
-    if (cb->mark && !cmd_in_pass(op)) cb->mark[-1] = 1;
     return r;
 }
 

@@ -225,6 +225,8 @@ typedef struct TexBackend {
     uint32_t width, height, depth, layers, levels, samples;
     VkImageAspectFlags aspect;
     bool gpu_owned, uploaded, dynamic;
+    uint8_t blank;    // (a depth image: exec.c "one clear for all layers") its layers that hold nothing but blank_val, a bit each
+    float blank_val;
     bool prefetched;  // (uploaded at its registration, not drawn yet: textures.c backend_prefetch_texture)
     uint64_t data_hash, sample_hash, checked_frame, full_frame;
     uint64_t name_hash;  // (textures.c: the name pack textures go by - hash_full; data_hash may be the fast hash)
@@ -250,8 +252,6 @@ typedef struct TexBackend {
     // (g_vk.lean_usage) the only formats views of this image may have: nview_fmt 0 = any compatible one
     VkFormat view_fmt[2];
     uint8_t nview_fmt;
-    uint8_t blank;    // (a depth image: exec.c "one clear for all layers") its layers that hold nothing but blank_val, a bit each
-    float blank_val;
 } TexBackend;
 
 static inline bool vk_format_is_srgb(VkFormat f) {
