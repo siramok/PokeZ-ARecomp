@@ -35,6 +35,7 @@
 #include "../recolour.h"
 #include "../screen_filter.h"
 #include "../shader_prep.h"
+#include "../../game_addresses.h"
 #include "../../settings.h"
 #include "../../hle/ui_panes.h"
 
