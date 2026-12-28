@@ -633,7 +633,8 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     bool hold_wait = hold_up;  // held and over its budget, not yet long enough to act on it (or the hold just stepped up)
     if (gpu && g_hold_dt > 0) {
         g_hold_miss = slow && !hold_up ? g_hold_miss + 1 : 0;
-        if (slow && at_floor() && g_hold_miss >= 3) {  // nothing lower: the hold steps down (30 -> 20 fps)
+        // nothing lower: the hold steps down (30 -> 20 fps). Not while the frames come in time: a clock that follows the load looks full too
+        if (slow && at_floor() && g_hold_miss >= 3 && (late || avg_gpu > DYN_FULL * g_hold_dt)) {
             int vs = hold_vsyncs();
             if ((vs + 1) * g_refresh < DYN_HOLD_MAX) {
                 LOG("[dynres] game %.1f + window %.1f ms at %.2f misses the %.0f fps hold's %.1f ms (a frame every %.1f ms): "
