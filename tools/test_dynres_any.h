@@ -4,12 +4,16 @@
 // busy, busy-unknown: vsync and a clock that follows its load until the GPU is 70, 72 ... 98% busy, or times that hold; with a refresh
 //   rate the app knows, and without
 // then-cpu: the GPU is the limit for a minute, then the CPU: how soon the full size is back
+// after-cpu: the CPU is the limit for 200 s, then the GPU, with vsync and a clock that follows
+// lowest: a lowest size between two steps (35 %, 85 %), and a step above it that doesn't fit
+// tried: vsync, a clock that follows, and a next step that doesn't fit: how long the frames are late for the tries
 // no-timer: a GPU whose times can't be read
 typedef struct {
     double hz, limit, a, b, up, cpu;       // ms of the GPU's work at 1.00: fixed, with the area, the upscaler's; ms of the CPU's
     bool fifo, vrr, unknown, holds, no_timer, deck;
     double util, drops, wob, from, noise, cpu_wob;  // busy with a clock that follows; a clock that drops; the load's swing in 20 s; the first size
-    double a2, b2, cpu2;                   // (> 0: from 60 s on)
+    double a2, b2, cpu2, at;               // (> 0: from `at` s on, 60 if not given)
+    int lowest;                            // F1's lowest size, % (0: Auto)
     double secs, count_from;
 } Any;
 static unsigned any_rng;
@@ -49,6 +53,30 @@ static bool any_pc(const char *group, int i, Any *p) {
         p->deck = i == 0, p->fifo = i == 3, p->holds = i == 2 || i == 4, p->drops = i == 4 ? 0.35 : 0;
         return true;
     }
+    if (!strcmp(group, "after-cpu")) {
+        static const double ms[] = {1.1, 1.2, 1.35, 1.5};
+        if (i >= 4) return false;
+        const double T = 1000 / 60.0;
+        p->limit = 60, p->fifo = true, p->cpu = 1.3 * T, p->cpu2 = 0.3 * T;
+        p->a = p->a2 = 0.2 * ms[i] * T, p->b = p->b2 = 0.8 * ms[i] * T;
+        p->at = 200, p->count_from = 500, p->secs = 1100;
+        return true;
+    }
+    if (!strcmp(group, "lowest")) {
+        static const int low[] = {35, 85};
+        if (i >= 4) return false;
+        const double f = low[i / 2] / 100.0, next = f + 0.05, all = 1.03 * 1000 / 60;  // (the lowest size fits, the step above it is 3% too much)
+        p->limit = 60, p->fifo = true, p->holds = i % 2, p->lowest = low[i / 2];
+        p->b = 0.1 * all / (next * next - f * f), p->a = all - p->b * next * next;
+        return true;
+    }
+    if (!strcmp(group, "tried")) {
+        static const double ms[] = {1.2, 1.35, 1.5, 1.7, 2.0};
+        if (i >= 10) return false;
+        const double hz = i < 5 ? 60 : 120, T = 1000 / hz;
+        p->hz = p->limit = hz, p->fifo = true, p->a = 0.2 * ms[i % 5] * T, p->b = 0.8 * ms[i % 5] * T, p->wob = 0.01;
+        return true;
+    }
     if (!strcmp(group, "no-timer")) {
         if (i >= 4) return false;
         *p = (Any){.hz = i == 1 ? 60 : 165, .limit = i == 0 ? 0 : 60, .a = i < 2 ? 1 : 2, .b = i < 2 ? 4 : 20, .cpu = i == 0 ? 10 : i == 1 ? 25 : 0,
@@ -72,21 +100,24 @@ static double any_fps(const Any *p, double f) {
 }
 
 // Prints: size and frames a second on average, changes a minute, the last size, s until the full size was back (-1: never), the largest
-// size that is as fast as any, and its frames a second
+// size that is as fast as any, its frames a second, and the share of the time spent on frames half as long again as at that size
 static int any_run(const char *group, int number) {
     static char start[40];
     Any p;
     if (!any_pc(group, number, &p)) return 1;
     if (p.from < 1) snprintf(start, sizeof start, "LARECOMP_DYN_START=%g", p.from), putenv(start);
+    Any end = p;  // (what is counted: the second part, where there is one)
+    if (p.at > 0) end.a = p.a2, end.b = p.b2, end.cpu = p.cpu2;
     double best = 0, ideal = 1.0 / 3;
-    for (int i = 3; i <= 10; i++) best = fmax(best, any_fps(&p, i == 3 ? 1.0 / 3 : i / 10.0));
-    for (int i = 3; i <= 10; i++) if (any_fps(&p, i == 3 ? 1.0 / 3 : i / 10.0) >= 0.985 * best) ideal = i == 3 ? 1.0 / 3 : i / 10.0;
+    for (int i = 3; i <= 10; i++) best = fmax(best, any_fps(&end, i == 3 ? 1.0 / 3 : i / 10.0));
+    for (int i = 3; i <= 10; i++) if (any_fps(&end, i == 3 ? 1.0 / 3 : i / 10.0) >= 0.985 * best) ideal = i == 3 ? 1.0 / 3 : i / 10.0;
     g_deck = p.deck, g_rng = 7;
     const double lines = p.deck ? 800 : 2160, R = 1000 / p.hz;
-    double now = 1, gpu = -1, size = 0, secs = 0, last = -1, back = -1;
+    double now = 1, gpu = -1, size = 0, secs = 0, last = -1, back = -1, behind = 0;  // (behind: s of frames that missed a refresh)
     int frames = 0, changes = 0;
+    g_settings.dyn_lowest = p.lowest;
     while (now < p.secs) {
-        const bool second = p.b2 > 0 && now > 60;
+        const bool second = p.b2 > 0 && now > (p.at > 0 ? p.at : 60);
         const double a = second ? p.a2 : p.a, b = second ? p.b2 : p.b, cpu = second ? p.cpu2 : p.cpu;
         g_out_frame_vsyncs = 60 / (p.limit > 0 && p.limit < p.hz ? p.limit : p.hz);
         g_display_mhz = p.fifo && !p.unknown ? (uint32_t)(p.hz * 1000) : 0;
@@ -101,11 +132,11 @@ static int any_run(const char *group, int number) {
         double slower = p.holds ? 1 : fmin(3, fmax(1, p.util * q / g));
         if (p.drops > 0) slower = fmin(1 / (1 - p.drops), fmax(1, 0.9 * q / g));
         gpu = g * slower;
-        if (now > p.count_from) size += f * q, secs += q, frames++;
+        if (now > p.count_from) size += f * q, secs += q, frames++, behind += q > 1.5 * 1000 / best ? q : 0;
         now += q / 1000;
     }
-    printf("%.3f %.2f %.2f %.2f %.0f %.2f %.2f | %g Hz, limit %g, GPU %.1f + %.1f + %.1f ms, CPU %.1f ms%s%s%s, %s\n", size / secs, frames * 1000 / secs,
-           changes / ((p.secs - p.count_from) / 60), last, back, ideal, best, p.hz, p.limit, p.a, p.b, p.up, p.cpu, p.fifo ? ", vsync" : "",
+    printf("%.3f %.2f %.2f %.2f %.0f %.2f %.2f %.4f | %g Hz, limit %g, GPU %.1f + %.1f + %.1f ms, CPU %.1f ms%s%s%s, %s\n", size / secs, frames * 1000 / secs,
+           changes / ((p.secs - p.count_from) / 60), last, back, ideal, best, behind / secs, p.hz, p.limit, p.a, p.b, p.up, p.cpu, p.fifo ? ", vsync" : "",
            p.vrr ? " with VRR" : "", p.unknown ? " (rate not known)" : "", p.drops > 0 ? "clock drops" : p.holds ? "times hold" : "clock follows");
     return 0;
 }

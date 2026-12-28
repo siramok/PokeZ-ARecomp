@@ -51,6 +51,14 @@ def any_pcs(exe, env):
     # the GPU was the reason for late frames, now the CPU is: the full size again within two minutes, and it stays
     for v, text in any_group(exe, env, 'then-cpu'):
         check(0 <= v[4] <= 120 and v[0] > 0.95 and v[2] <= 2, f'then the CPU is the limit: full size after {v[4]:.0f} s, {v[2]:.1f} a minute ({text})')
+    for v, text in any_group(exe, env, 'after-cpu'):
+        check(v[0] > v[5] - 0.17 and v[1] >= 59, f'after the CPU, a clock that follows: size {v[0]:.2f} (best {v[5]:.2f}), {v[1]:.0f} fps ({text})')
+    for v, text in any_group(exe, env, 'lowest'):
+        check(v[2] <= 1 and v[1] >= 59.5, f'a lowest size between two steps: {v[2]:.1f} changes a minute, {v[1]:.0f} fps ({text})')
+    # a larger size that doesn't fit is given up at once: hardly any late frames
+    late = [p[0][7] for p in any_group(exe, env, 'tried')]
+    late = 100 * sum(late) / max(len(late), 1)
+    check(0 < late <= 0.3, f'tries of a larger size: {late:.2f}% of the time late (at most 0.3)')
     # the GPU's times can't be read: no smaller than needed when the CPU is the limit, and on time when the GPU is
     for (v, text), least, fps in zip(any_group(exe, env, 'no-timer'), (0.9, 0.9, 0.7, 0.99), (98, 29.5, 58, 59.5)):
         check(v[0] >= least and v[1] >= fps and v[2] <= 3, f'no GPU timer: size {v[0]:.2f}, {v[1]:.0f} fps, {v[2]:.1f} a minute ({text})')

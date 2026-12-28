@@ -202,7 +202,7 @@ static double g_hold_up_from;             // ... and the factor it had
 static int hold_vsyncs(void) { return (int)lround(g_hold_dt / g_refresh); }
 static bool at_floor(void) { return g_dyn <= g_dyn_floor + 1e-6; }
 // the grid, the floor below its first step (and no step closer than half a step above the floor)
-static int dyn_size(double f) { return (int)lround(f * 10); }
+static int dyn_size(double f) { return f <= g_dyn_floor + 1e-6 ? 0 : (int)lround(f * 10); }
 static double dyn_grid(double f) {
     if (f <= g_dyn_floor + DYN_STEP / 2 - 1e-6) return g_dyn_floor;
     return fmin(1.0, fmax(g_dyn_floor, round(f / DYN_STEP) * DYN_STEP));
@@ -539,7 +539,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
                     "fps; the factor goes up while G + W fits %.1f ms\n", G, W, g_dyn, avg_dt, 1000 / target, 1000 / g_hold_dt, budget);
         }
         // a probe met 60: two decisions in a row (one could be the game's own frames before its 30 fps mode ends)
-        g_probe_good = g_probing && g_hold_dt == 0 && avg_gpu <= target_budget && avg_dt < 1.2 * target ? g_probe_good + 1 : 0;
+        g_probe_good = g_probing && g_hold_dt == 0 && avg_dt <= DYN_LATE * target ? g_probe_good + 1 : 0;
         if (g_probe_good >= 2) g_probing = false, g_probe_good = 0, g_probe_ok_at = now;
         if (g_hold_dt == 0 && !g_probing && now - g_probe_ok_at > 60) g_probe_wait = 10.0, g_probe_from = 0;  // (it lasted)
     }
@@ -625,6 +625,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         g_look_at = now, g_look_wait = fmin(g_look_wait * 2, 320);
         slow = false, stepped = true;
     }
+    if (g_hold_dt == 0 && at_floor() && !late) slow = false;  // (nothing lower, and in time)
     static double on_time_from;  // (on time for a minute, or two without a step down or a look: starts over)
     if (late) on_time_from = 0;
     else if (on_time_from <= 0) on_time_from = now;
