@@ -7282,6 +7282,106 @@ static float shadow_narrow(const TexBackend *b) {
     return s <= 1 ? 1 : (float)s < b->shadow_k ? (float)s : b->shadow_k;
 }
 
+// ---- the GPU culling's depth pyramid when the scene isn't drawn at 1x, 2x or 4x (1.5x, 3x, Match display, Dynamic, DLSS
+// and FSR's shares). Pokemon Z-A tests an object against the pyramid's level whose texels cover its size on screen, with
+// one fetch that takes the farthest of four texels. Its levels are the scene depth's own, drawn at the render scale: at
+// 1.33x or 3x they aren't the game's sizes any more, one texel no longer covers what the test takes it to cover, and
+// visible things were dropped (#412). So this pyramid is made just before the test, at the game's sizes: each texel the
+// farthest depth of every drawn texel it touches - partly covered ones too, so it can only hide less than it might, never
+// more. LARECOMP_CULL_PYRAMID=0: no test at these scales, as before; 2: in every other frame.
+static VkImageView cull_pyramid(NvnTexture *t, const NvnTextureView *v, bool has_view) {
+    static int on = -1;
+    if (on < 0) on = ENV("LARECOMP_CULL_PYRAMID") ? atoi(ENV("LARECOMP_CULL_PYRAMID")) : 1;
+    if (on == 2 && (vk_frame_counter() & 1)) return VK_NULL_HANDLE;  // (test: every other frame, to compare neighbours)
+    if (on == 3) {  // TEST ONLY
+        static uint64_t t0, f0; static int was = 1; uint64_t n = SDL_GetTicksNS();
+        if (!t0) t0 = n, f0 = vk_frame_counter();
+        if (n - t0 > 3000000000ull) { LOG("[cull-ab] %d: %.1f fps\n", was, (double)(vk_frame_counter() - f0) * 1e9 / (double)(n - t0)); was ^= 1, t0 = n, f0 = vk_frame_counter(); }
+        if (!was) return VK_NULL_HANDLE;
+    }
+    TexBackend *b = t ? (TexBackend *)t->backend : NULL;
+    if (!on || !b || !b->image || b->samples > 1 || !t->width || !t->height) return VK_NULL_HANDLE;
+    uint32_t lv0 = has_view && (v->setmask & 1) ? v->base_level : 0, levels = t->levels ? t->levels : 1;
+    if (has_view && (v->setmask & 2) && v->min_layer) return VK_NULL_HANDLE;
+    {
+        uint32_t m = 1, sz = t->width > t->height ? t->width : t->height;
+        while (sz > 1) { sz >>= 1; m++; }
+        if (levels > m) levels = m;
+    }
+    if (lv0 >= levels) return VK_NULL_HANDLE;
+    static VkPipeline pipe;
+    static VkPipelineLayout layout;
+    static VkDescriptorSetLayout dsl;
+    if (!pipe) {
+        VkDescriptorSetLayoutBinding lb[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                              {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = lb};
+        VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &dsl));
+        VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
+        VkPipelineLayoutCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl,
+                                         .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
+        VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &pi, NULL, &layout));
+        VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = layout,
+                                          .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                    .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                                                    .module = vk_builtin_shader("cull_pyramid.comp"), .pName = "main"}};
+        VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipe));
+    }
+    static TexBackend img[2];  // (one for each size: the scene's, and that of another view in the same frame)
+    static uint64_t used[2];
+    uint64_t f = vk_frame_counter();
+    int k = -1;
+    for (int i = 0; i < 2; i++) if (img[i].image && img[i].width == t->width && img[i].height == t->height && img[i].levels == levels) k = i;
+    if (k < 0) k = !img[0].image ? 0 : !img[1].image ? 1 : used[0] <= used[1] ? 0 : 1;
+    TexBackend *d = &img[k];
+    used[k] = f + 1;
+    VkCommandBuffer cb = vk_cmd();
+    if (d->image && (d->width != t->width || d->height != t->height || d->levels != levels)) {
+        vk_views_forget(d);
+        vk_defer_image(d->image, d->mem);
+        *d = (TexBackend){0};
+    }
+    if (!d->image) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R32_SFLOAT,
+                                .extent = {t->width, t->height, 1}, .mipLevels = levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                                .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL) != VK_SUCCESS) { *d = (TexBackend){0}; return VK_NULL_HANDLE; }
+        d->format = VK_FORMAT_R32_SFLOAT; d->width = t->width; d->height = t->height; d->depth = 1; d->layers = 1; d->levels = levels;
+        d->samples = 1; d->aspect = VK_IMAGE_ASPECT_COLOR_BIT; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
+        vk_image_init_layout(cb, d->image, d->aspect);
+    }
+    static const VkComponentMapping id = {0};
+    // (the part of the depth the scene is drawn in; DLSS and FSR draw it up to a pixel right and down, fsr2_frame_jitter)
+    uint32_t sw = (uint32_t)content_extent((int)b->width, b->scalable, b->sx, b->ax), sh = (uint32_t)content_extent((int)b->height, b->scalable, b->sy, b->ay);
+    bool jit = t == mv_depth && fsr2_jit_frame == f;
+    float jx = jit ? fsr2_jx : 0, jy = jit ? fsr2_jy : 0;
+    VkImageView src = vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, b->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if (!src) return VK_NULL_HANDLE;
+    vk_full_barrier(cb);
+    gp_mark(cb, "culling's depth pyramid %ux%u of %ux%u", d->width, d->height, sw, sh);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    for (uint32_t lv = lv0; lv < levels; lv++) {
+        uint32_t dw = level_extent(d->width, lv), dh = level_extent(d->height, lv);
+        VkImageView to = vk_image_view(d, VK_IMAGE_VIEW_TYPE_2D, d->format, lv, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+        VkDescriptorSet set = vk_alloc_set(dsl);
+        VkDescriptorImageInfo di[2] = {{vk_default_sampler(false), src, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, to, VK_IMAGE_LAYOUT_GENERAL}};
+        VkWriteDescriptorSet wr[2];
+        for (uint32_t i = 0; i < 2; i++)
+            wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
+                                           .descriptorType = i ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                           .pImageInfo = &di[i]};
+        rec_UpdateDescriptorSets(2, wr);
+        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
+        struct { float kx, ky, ox, oy; int32_t sw, sh, dw, dh; } pc = {(float)sw / dw, (float)sh / dh, jx, jy, (int32_t)sw, (int32_t)sh, (int32_t)dw, (int32_t)dh};
+        rec_CmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        rec_CmdDispatch(cb, (dw + 7) / 8, (dh + 7) / 8, 1);
+        vk_full_barrier(cb);
+        src = to, sw = dw, sh = dh, jx = jy = 0;
+    }
+    return vk_image_view(d, VK_IMAGE_VIEW_TYPE_2D, d->format, lv0, levels - lv0, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+}
+
 static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2], float fr[2]) {
     ShaderTexture *st_ = &si->tex[i];
     int slot = ((int)st_->handle_offset - 0x20) / 8;  // 64-bit handles from offset 0x20
@@ -7374,18 +7474,21 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
         // area, and visible things were culled as hidden: low grass at mid range at 2x, more at 3x and 4x (#412).
         // At 2x / 4x it reads the levels from log2(scale) on, unscaled - the game's sizes, texel for texel
         // (vk_view_pyramid). At other scales (1.5x, 3x, Match display, Dynamic, the shares) the levels don't keep the
-        // ratio (1.5x: 135 -> 202, 33 -> 50, 16 -> 25): a 1x1 dummy, no occluder, nothing culled for being hidden (lamp
-        // posts, hedges, parts of buildings vanished as the player walked). The game's frustum and distance culling
-        // still run. LARECOMP_SCALED_OCCLUSION=1: the scaled pyramid as it is (the old way, for comparison).
+        // ratio (1.5x: 135 -> 202, 33 -> 50, 16 -> 25; lamp posts, hedges, parts of buildings vanished as the player
+        // walked): it reads one made at the game's sizes (cull_pyramid). Without that, a 1x1 dummy: no occluder, nothing
+        // culled for being hidden, only the game's frustum and distance culling.
+        // LARECOMP_SCALED_OCCLUSION=1: the scaled pyramid as it is (the old way, for comparison).
         static int keep = -1;
         if (keep < 0) keep = ENV("LARECOMP_SCALED_OCCLUSION") && atoi(ENV("LARECOMP_SCALED_OCCLUSION"));
         TexBackend *pb = stage == 5 && view && !keep && ent && ent->tex ? (TexBackend *)ent->tex->backend : NULL;
         if (pb && pb->scalable && pb->levels > 1 && (pb->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && (pb->sx != 1 || pb->sy != 1)) {
             VkImageView pv = vk_view_pyramid(ent->tex, &ent->view, ent->has_view, st_->type);
+            bool own = !pv;
+            if (own) pv = cull_pyramid(ent->tex, &ent->view, ent->has_view);
             static int nlog;
             if (nlog++ < 3) LOG("[vk] scale %.2f: occlusion culling's depth pyramid (%ux%u, %u levels) %s\n", pb->sx,
                                 ent->tex->width, ent->tex->height, pb->levels,
-                                pv ? "read from the level that has the game's size" : "off for this compute shader");
+                                !pv ? "off for this compute shader" : own ? "made at the game's sizes" : "read from the level that has the game's size");
             view = pv;
             sc[0] = sc[1] = 1;
             fr[0] = fr[1] = 1;

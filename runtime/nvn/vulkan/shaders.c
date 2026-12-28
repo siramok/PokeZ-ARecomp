@@ -1976,6 +1976,26 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(c.z / c.w, 0.0, 0.0, 1.0);\n"
                "}\n";
     }
+    // One level of the GPU culling's depth pyramid (exec.c cull_pyramid): the farthest (smallest: reversed depth) of all the
+    // source's texels that this one touches. k.xy: how many of them it is wide and high, k.zw: where the first one starts
+    if (!strcmp(name, "cull_pyramid.comp")) {
+        *stage = STAGE_COMPUTE;
+        return "#version 450\n"
+               "layout(local_size_x = 8, local_size_y = 8) in;\n"
+               "layout(push_constant) uniform P { vec4 k; ivec4 sz; } pc;\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(set = 0, binding = 1, r32f) uniform writeonly image2D o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+               "  if (any(greaterThanEqual(p, pc.sz.zw))) return;\n"
+               "  vec2 a = vec2(p) * pc.k.xy + pc.k.zw;\n"
+               "  ivec2 e = pc.sz.xy - 1, lo = clamp(ivec2(floor(a + 0.002)), ivec2(0), e);\n"
+               "  ivec2 hi = clamp(ivec2(ceil(a + pc.k.xy - 0.002)) - 1, lo, e);\n"
+               "  float d = 1.0;\n"
+               "  for (int y = lo.y; y <= hi.y; y++) for (int x = lo.x; x <= hi.x; x++) d = min(d, texelFetch(t, ivec2(x, y), 0).r);\n"
+               "  imageStore(o, p, vec4(d));\n"
+               "}\n";
+    }
     // ---- SSPR (exec.c sspr_run): every pixel of the scene over the water's plane (t, the depth before the water), mirrored
     // (M: its ndc and depth -> the mirror's clip space), writes where it came from at the half-size pixel it lands on. Of
     // those that land together the largest value wins: row << 16 | column, the row counted from the picture's top, so
