@@ -475,8 +475,8 @@ card's **DirectX 12** driver, which helps where the Vulkan driver crashes or mis
   the promoted `VK_EXT_extended_dynamic_state` feature on RADV 1.3 devices, which makes it initialize the cache.
   Mesa 26.2.6 (stable) and current mesa-git both work; no stable-driver downgrade is needed. See
   [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Low frame rate**: turn on **Upscaling** (F1 > Display) or lower the Render scale, and set **Graphics preset** (F1 >
-  Graphics) to Original or Medium.
+- **Low frame rate**: lower the **Render scale** (F1 > Display), or set it to 100% and turn on **Upscaling**, and set
+  **Graphics preset** (F1 > Graphics) to Original or Medium.
 - **DLSS or its frame generation doesn't run**: the F1 menu says which file is missing or why the card can't do it.
   Put the file next to `lasrecomp.exe` and start the game again.
 - **Mystery Gift says "We aren't able to retrieve that gift right now"** or lists nothing: check
