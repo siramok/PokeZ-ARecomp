@@ -45,8 +45,9 @@ double g_out_frame_vsyncs;  // (Pokémon Z-A's fps_target: a frame's 1/60 s, e.g
 //  3. The last step showed whether the GPU's times hold or its clock follows the load, and how much of G is there at any size.
 //  4. Too slow: with times that hold, G + W over 87% of the frame's time. Otherwise the frames decide: they are late, and the GPU is the
 //     reason (busy for most of the frame, or its work alone longer than the frame may be).
-//  5. A smaller size that brought the frames no sooner is taken back: the CPU is the limit, no steps down for two minutes. And late at the
-//     lowest size for 30 s, one size larger is looked at: the GPU may no longer be the reason.
+//  5. A smaller size that brought the frames no sooner is taken back: the CPU is the limit, or the rate is out of reach. No steps down for
+//     two minutes, then it looks again, in one step. And late at the lowest size for 30 s, one size larger is looked at: the GPU may no
+//     longer be the reason.
 //  6. Even the lowest size is too slow and the frames wait for the display: it holds 30 fps (or 20), with the size that fits those, and
 //     looks for the full rate again now and then.
 //  7. Down after 3 slow half seconds of the last 4, or 2 in a row with late frames: at once to the size predicted to fit, by 0.3 at most.
@@ -180,7 +181,7 @@ static void dyn_set_floor(double lines) {
 static void dyn_forget_sizes(void) {
     g_undone_until = -1000;
     for (int i = 0; i < 11; i++) g_bad[i].until = -1000;
-    g_fall_f = 0, g_vain_until = 0, g_trial_f = 0;
+    g_fall_f = 0, g_vain_until = g_vain_dt = 0, g_trial_f = 0;
     memset(g_load, 0, sizeof g_load);
     g_step.on = false, g_see_wait = DYN_SEE_WAIT, g_ok_f = 0;
 }
@@ -505,8 +506,9 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         else if (g_fall_f > g_dyn && avg_dt * DYN_LATE > g_fall_dt && avg_dt < 1.1 * g_fall_dt &&
                  // (without the GPU's times: four sizes, for vsync shows a gain only once the work fits in one refresh less)
                  (!gpu ? at_floor() || g_dyn <= g_fall_f - 4 * DYN_STEP + 1e-6 :
-                  // (at the lowest size a hold, where one can come, goes first, and work longer than a frame may take is the GPU's fault)
-                  cpu || (busy < DYN_FULL && (at_floor() ? !hold_next && !(next && avg_gpu > interval) :
+                  // (at the lowest size: not where a hold can come, nor where the work just came to fit in one refresh less, so that some
+                  // frames are sooner already)
+                  cpu || (busy < DYN_FULL && (at_floor() ? !hold_next && !(next && avg_gpu <= (round(med / beat) - 1) * beat) :
                                               g_dyn <= g_fall_f - 2 * DYN_STEP + 1e-6 && !next)))) {
             LOG("[dynres] %.2f -> %.2f left a frame at %.1f ms (%.1f): gained nothing, back to %.2f\n", g_fall_f, g_dyn, avg_dt,
                 g_fall_dt, g_fall_f);
@@ -577,6 +579,8 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
             down = fmin(down, by_frames && g_times > 0 ? dyn_fit(G, W, interval * DYN_FULL) : g_hold_dt > 0 ? dyn_fit(G, W, budget * DYN_RAISE_FIT) :
                               dyn_fit(G / (g_fix_known ? DYN_RAISE_FIT : DYN_UP_FIT), W, budget));
             down = fmax(down, g_dyn - DYN_MAX_DOWN);
+            // (steps down gained nothing a while ago, and the frames still take as long: seen in one step this time, not in three or four)
+            if (now < g_vain_until + DYN_VAIN_WAIT && fabs(avg_dt - g_vain_dt) < (DYN_SLOWER - 1) * g_vain_dt) down = g_dyn_floor;
             if (g_trial_f > 0) down = fmax(down, g_trial_f);  // (a trial: that size did)
         }
         if (late && g_hold_dt == 0 && !(g_fall_f > 0)) g_fall_f = g_dyn, g_fall_dt = avg_dt, g_fall_gpu = avg_gpu;

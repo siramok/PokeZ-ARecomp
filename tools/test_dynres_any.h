@@ -8,6 +8,7 @@
 // after-cpu: the same for 200 s, with vsync and a clock that follows
 // lowest: a lowest size between two steps (35 %, 85 %), and a step above it that doesn't fit
 // tried: vsync, a clock that follows, and a next step that doesn't fit: how long the frames are late for the tries
+// out-of-reach: vsync, a clock that follows, and a GPU too slow for the target at any size: a smaller picture gains nothing
 // no-timer: a GPU whose times can't be read
 typedef struct {
     double hz, limit, a, b, up, cpu;       // ms of the GPU's work at 1.00: fixed, with the area, the upscaler's; ms of the CPU's
@@ -88,6 +89,13 @@ static bool any_pc(const char *group, int i, Any *p) {
         if (i >= 10) return false;
         const double hz = i < 5 ? 60 : 120, T = 1000 / hz;
         p->hz = p->limit = hz, p->fifo = true, p->a = 0.2 * ms[i % 5] * T, p->b = 0.8 * ms[i % 5] * T, p->wob = 0.01;
+        return true;
+    }
+    if (!strcmp(group, "out-of-reach")) {
+        static const double hz[] = {60, 90, 120}, a[] = {16.8, 11.1, 8.8}, b[] = {7.2, 11.2, 4.4};
+        if (i >= 3) return false;
+        p->hz = p->limit = hz[i], p->a = a[i], p->b = b[i], p->fifo = true;
+        p->secs = 900, p->count_from = 120;
         return true;
     }
     if (!strcmp(group, "no-timer")) {

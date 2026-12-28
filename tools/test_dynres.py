@@ -63,6 +63,9 @@ def any_pcs(exe, env):
     late = [p[0][7] for p in any_group(exe, env, 'tried')]
     late = 100 * sum(late) / max(len(late), 1)
     check(0 < late <= 0.3, f'tries of a larger size: {late:.2f}% of the time late (at most 0.3)')
+    # vsync, and too slow for the target at any size: the largest size that is as fast, and few looks at smaller ones
+    for v, text in any_group(exe, env, 'out-of-reach'):
+        check(v[0] > v[5] - 0.17 and v[2] <= 1.8, f'the target is out of reach: size {v[0]:.2f} (best {v[5]:.2f}), {v[2]:.1f} a minute ({text})')
     # the GPU's times can't be read: no smaller than needed when the CPU is the limit, and on time when the GPU is
     for (v, text), least, fps in zip(any_group(exe, env, 'no-timer'), (0.9, 0.9, 0.7, 0.99), (98, 29.5, 58, 59.5)):
         check(v[0] >= least and v[1] >= fps and v[2] <= 3, f'no GPU timer: size {v[0]:.2f}, {v[1]:.0f} fps, {v[2]:.1f} a minute ({text})')
