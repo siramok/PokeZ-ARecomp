@@ -19,8 +19,10 @@
         {.name = "CPU 10 ms, GPU 8 ms, 165 Hz with vsync, times hold", .a = 2, .b = 6, .hz = 165, .fifo = 1, .cpu = 10, .holds = 1, .secs = 300, .lowest = 0.95, .fps_min = 80, .steps = 2},
         // an RTX 4070 with a Ryzen 7 9800X3D at 4K with DLSS, as measured: 11.6 ms at 1.00, 8.3 at 0.70, 6.6 at 0.50, and the CPU at 9.5. No
         // size reaches 165, and one under 0.70 gains nothing
-        // LOOSENED lowest 0.65 -> 0.55, end 0.7 -> 0.6: at 0.70 the GPU is 86% busy, over the 85% from which it counts as the reason for late
-        // frames. Raising that to 88% or more breaks the cases with vsync and a clock that follows, so the last step is lost here
+        // LOOSENED lowest 0.65 -> 0.55, end 0.7 -> 0.6, for a fault that is still there: while frames stay late, every step down is compared
+        // with the first one's frame time (g_fall_f, here 12 ms at 1.00), so one from 0.70 to 0.60 that gains nothing isn't seen as such. In
+        // the game it stayed at 0.50 where 0.60 is as fast. Beginning the comparison anew at a raise reaches 0.7 and more, but then the size
+        // changes 7 times a minute, here and in "4K SMAA + FSR 1"
         {.name = "limit 165 out of reach, CPU 9.5 ms, GPU 11.6 ms, times hold", .a = 1, .b = 6.7, .up = 3.9, .hz = 165, .limit = 165, .cpu = 9.5, .holds = 1, .secs = 240, .lowest = 0.55, .end = 0.6, .highest = 0.9, .fps_min = 95, .steps = 2},
         // the CPU's part ends after 100 s: then the GPU is the reason, and must be seen as it
         // LOOSENED steps 2.5 -> 3.5: it takes 3.3. While the CPU is the limit such a GPU looks full too, so a smaller size is tried
