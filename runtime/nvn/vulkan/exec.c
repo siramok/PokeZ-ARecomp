@@ -1987,7 +1987,70 @@ static uint32_t pass_deep;  // the layers of the pass's depth image, if they are
 static bool layer_clear_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("LARECOMP_SHADOW_CLEAR"); on = !e || !*e || atoi(e) != 0; }
-    return on;
+    // (test) LARECOMP_SHADOW_CLEAR_ALT=<n>: n frames this way, n frames the other, in one run
+    static int alt = -1;
+    if (alt < 0) alt = getenv("LARECOMP_SHADOW_CLEAR_ALT") ? atoi(getenv("LARECOMP_SHADOW_CLEAR_ALT")) : 0;
+    extern uint64_t renderer_exec_frame(void);
+    return alt > 0 ? on != (int)(renderer_exec_frame() / (uint64_t)alt & 1) : on;
+}
+
+// (test) LARECOMP_SHADOW_CLEAR_LOG=<n>: every n frames, what happened to each layer of the layered depth images, how often
+// one clear did for all, and why not. LARECOMP_SHADOW_CLEAR_CHECK=<n>: every n-th frame the layers believed blank are read
+// back before each clear of the game's. Both watch for a use of a layer that was cleared before its turn. "[shclr]" in the log
+enum { SC_REDO, SC_ALL, SC_BLANK, SC_FIRST, SC_OTHER_PASS, SC_VALUE, SC_COMMAND, SC_SHAPE, SC_N };
+static struct {
+    uint64_t frame, frames, why[SC_N], clears[8], draws[8], blank_draws, from[8], to[8], walks, ns, checks, bad;
+    struct { uint64_t fs, n; uint32_t type, w, h, fmt; } rd[24];
+    int nrd;
+    NvnTexture *t;   // the image cleared early this frame ...
+    uint32_t left;   // ... and its layers the game hasn't cleared itself yet
+} shc;
+static int sc_why;
+static uint64_t g_cur_fs_hash;
+static int sc_log(void) {
+    static int n = -1;
+    if (n < 0) {
+        n = getenv("LARECOMP_SHADOW_CLEAR_LOG") ? atoi(getenv("LARECOMP_SHADOW_CLEAR_LOG")) : 0;
+        if (n <= 0 && getenv("LARECOMP_SHADOW_CLEAR_CHECK")) n = 600;
+    }
+    return n;
+}
+static void sc_frame(void) {
+    extern uint64_t renderer_exec_frame(void);
+    if (sc_log() <= 0 || renderer_exec_frame() == shc.frame) return;
+    if (shc.left) shc.bad++, LOG("[shclr] BAD: layers %#x cleared early, and the game didn't clear them in that frame\n", shc.left);
+    shc.left = 0, shc.frame = renderer_exec_frame();
+    if (++shc.frames < (uint64_t)sc_log()) return;
+    static const char *const names[SC_N] = {"-", "all at once", "already blank", "its own clear", "another pass first", "another value, a part or drawn before", "another command or the end", "other shape"};
+    LOG("[shclr] f%llu, %llu frames:", (unsigned long long)shc.frame, (unsigned long long)shc.frames);
+    for (int i = 1; i < SC_N; i++) if (shc.why[i]) LOG(" %s %llu,", names[i], (unsigned long long)shc.why[i]);
+    LOG(" looked ahead in %.2f us each time; read back %llu, BAD %llu\n",
+        shc.walks ? (double)shc.ns / 1e3 / (double)shc.walks : 0, (unsigned long long)shc.checks, (unsigned long long)shc.bad);
+    LOG("[shclr]   layer: clears / draws / copied from / copied to:");
+    for (int i = 0; i < 4; i++) LOG(" %d: %llu / %llu / %llu / %llu;", i, (unsigned long long)shc.clears[i], (unsigned long long)shc.draws[i], (unsigned long long)shc.from[i], (unsigned long long)shc.to[i]);
+    LOG("\n[shclr]   read by (fs, into, draws):");
+    for (int i = 0; i < shc.nrd; i++) LOG(" %016llx%s %ux%u f%#x %llu;", (unsigned long long)shc.rd[i].fs, shc.rd[i].type == 5 ? " compute" : "", shc.rd[i].w, shc.rd[i].h, shc.rd[i].fmt, (unsigned long long)shc.rd[i].n);
+    LOG("\n");
+    uint64_t f = shc.frame, bad = shc.bad;
+    memset(&shc, 0, sizeof shc);
+    shc.frame = f, shc.bad = bad;
+}
+static void sc_read(NvnTexture *t, int stage) {  // (texture_info: t's own image is bound for reading)
+    TexBackend *b = t->backend;
+    if (sc_log() <= 0 || !b || b->layers < 2 || b->layers > 8 || b->aspect != VK_IMAGE_ASPECT_DEPTH_BIT) return;
+    if (t == shc.t && shc.left) shc.bad++, LOG("[shclr] BAD: read with layers %#x cleared early\n", shc.left);
+    NvnTexture *c = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0] : st.rt.depth;
+    int i = 0;
+    while (i < shc.nrd && (shc.rd[i].fs != g_cur_fs_hash || !c || shc.rd[i].w != c->width)) i++;
+    if (i == 24) return;
+    if (i == shc.nrd) shc.nrd++, shc.rd[i].fs = g_cur_fs_hash, shc.rd[i].type = (uint32_t)stage, shc.rd[i].w = c ? c->width : 0, shc.rd[i].h = c ? c->height : 0, shc.rd[i].fmt = c ? c->format : 0;
+    shc.rd[i].n++;
+}
+static void sc_copy(NvnTexture *t, const NvnTextureView *v, bool has_view, bool to) {
+    TexBackend *b = t ? t->backend : NULL;
+    if (sc_log() <= 0 || !b || b->layers < 2 || b->layers > 8 || b->aspect != VK_IMAGE_ASPECT_DEPTH_BIT) return;
+    if (t == shc.t && shc.left) shc.bad++, LOG("[shclr] BAD: copied with layers %#x cleared early\n", shc.left);
+    (to ? shc.to : shc.from)[has_view && (v->setmask & 2) ? v->min_layer & 7 : 0]++;
 }
 
 // The pass's depth image if its layers are followed (TexBackend.blank); *in: the layers the pass has, a bit each (as
@@ -2019,6 +2082,29 @@ static void rt_of(const CmdRec *r, RtState *rt) {  // (CMD_SET_RENDER_TARGETS; t
     rt->depth = (NvnTexture *)(uintptr_t)rec->depth;
     rt->dview = rec->dview;
     rt->has_dview = rec->has_dview;
+}
+static void sc_check(void) {  // (before a clear of the game's, outside any pass)
+    static int every = -1;
+    if (every < 0) every = getenv("LARECOMP_SHADOW_CLEAR_CHECK") ? atoi(getenv("LARECOMP_SHADOW_CLEAR_CHECK")) : 0;
+    uint32_t in;
+    TexBackend *b = layered_depth(&st.rt, &in);
+    if (every <= 0 || !b || b->format != VK_FORMAT_D32_SFLOAT || shc.frame % (uint64_t)every || renderer_present_count() < 300) return;
+    for (uint32_t l = 0; l < b->layers; l++) {
+        if (!(b->blank >> l & 1)) continue;
+        vk_end_pass();
+        st.rt_dirty = true;
+        uint64_t n = (uint64_t)b->width * b->height, off = 0;
+        VkSpan out = vk_readback(n * 4);
+        VkCommandBuffer cb = vk_cmd();
+        vk_full_barrier(cb);
+        VkBufferImageCopy c = {.bufferOffset = out.off, .imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, l, 1}, .imageExtent = {b->width, b->height, 1}};
+        rec_CmdCopyImageToBuffer(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &c);
+        renderer_flush();
+        const float *d = out.ptr;
+        for (uint64_t i = 0; i < n; i++) off += d[i] != b->blank_val;
+        shc.checks++;
+        if (off) shc.bad++, LOG("[shclr] BAD: layer %u, %llu texels aren't %g\n", l, (unsigned long long)off, b->blank_val);
+    }
 }
 static bool same_but_layer(const RtState *a, const RtState *b) {
     RtState c;
@@ -2079,6 +2165,7 @@ static const CmdRec *next_targets(ListAt *at, int *deep, uint64_t *next) {
 // first layer (which so has to be cleared by now) or nothing (resolve_feedback, texture_info)
 static bool cleared_ahead(uint32_t left, float *val) {
     const CmdRec *r = (const CmdRec *)(uintptr_t)clear_rt;
+    sc_why = SC_FIRST;
     if (!r || r->x[5] || !clears_depth(clear_rec, st.scissor[0], val)) return false;
     ListAt at[10];
     memcpy(at, list_at, sizeof at);
@@ -2092,8 +2179,10 @@ static bool cleared_ahead(uint32_t left, float *val) {
         if (in & (in - 1)) return false;
         if (!(left &= ~in)) return true;
         if (left & 1) return false;
+        sc_why = SC_COMMAND;
         if (!(r = next_targets(at, &deep, &next))) return false;
         rt_of(r, &rt);
+        sc_why = same_but_layer(&rt, &st.rt) ? SC_VALUE : SC_OTHER_PASS;
         if (!same_but_layer(&rt, &st.rt) || !clears_depth((uint64_t)(uintptr_t)r + r->size, NULL, &v) || v != *val) return false;
     }
 }
@@ -2103,13 +2192,20 @@ static void clear_all_layers(VkCommandBuffer cb, uint32_t w, uint32_t h) {
     uint32_t in = 0;
     TexBackend *b = layered_depth(&st.rt, &in);
     pass_deep = in;
-    if (!b || !clear_rec || !layer_clear_on() || b->width != w || b->height != h || !(in & ~b->blank)) return;  // (blank: cleared with an earlier one)
+    if (!b || !clear_rec || !layer_clear_on()) return;
+    if (!(in & ~b->blank)) shc.why[SC_BLANK]++;
+    else if (b->width != w || b->height != h) shc.why[SC_SHAPE]++;
+    if (b->width != w || b->height != h || !(in & ~b->blank)) return;  // (blank: cleared with an earlier one)
     int targets = 1;
     for (int i = 0; i < st.rt.ncolor; i++) targets += st.rt.color[i] != NULL;
     uint32_t all = (1u << b->layers) - 1;
     float val;
-    if (targets > 4 || !cleared_ahead(all & ~b->blank, &val)) return;  // (4: as many as resolve_feedback looks at)
-    if ((b->blank & all) && b->blank_val != val) return;
+    uint64_t t0 = sc_log() > 0 ? SDL_GetTicksNS() : 0;
+    bool ahead = targets <= 4 && cleared_ahead(all & ~b->blank, &val);  // (4: as many as resolve_feedback looks at)
+    if (t0) shc.ns += SDL_GetTicksNS() - t0, shc.walks++;
+    if (!ahead) { shc.why[sc_why]++; return; }
+    if ((b->blank & all) && b->blank_val != val) { shc.why[SC_VALUE]++; return; }
+    shc.why[SC_ALL]++, shc.t = st.rt.depth, shc.left = all & ~b->blank;
     VkClearDepthStencilValue v = {val, 0};
     VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, b->layers};
     rec_CmdClearDepthStencilImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &rg);
@@ -2124,6 +2220,8 @@ static bool depth_layers_cleared(float val, bool whole) {
     uint32_t in;
     TexBackend *b = layered_depth(&st.rt, &in);
     if (!b) return false;
+    if (st.rt.depth == shc.t) shc.left &= ~in;
+    for (uint32_t i = 0; i < 8; i++) shc.clears[i] += in >> i & 1;
     if (!(in & ~b->blank) && b->blank_val == val) return layer_clear_on();
     b->blank &= (uint8_t)~in;
     if (!whole || b->width != pass_w || b->height != pass_h || (uint32_t)__builtin_popcount(in) != pass_layers) return false;
@@ -3728,7 +3826,6 @@ static void set_vertex_input(VkCommandBuffer cb, const VtxLayout *l) {
 static NvnTexture *feedback_tex[4];
 static VkImageView feedback_view[4];
 static int nfeedback;
-static uint64_t g_cur_fs_hash;
 static NvnTexture *snap_tex[8];
 static bool snap_ok[8];
 static const char *snap_why[8];
@@ -7563,6 +7660,11 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
             fr[0] = fr[1] = 1;
         }
     }
+    {
+        bool own = ent && ent->tex && view;
+        for (int k = 0; own && k < nfeedback; k++) if (ent->tex == feedback_tex[k]) own = false;
+        if (own) sc_read(ent->tex, stage);
+    }
     if (st_->shadow)
         shadow_slot_check(stage, st_, i, h, tic, ent, ent && ent->tex ? (naliases ? alias_read(ent->tex) : ent->tex) : NULL, &view);
     if (!view) view = vk_dummy_view(st_->type);
@@ -9567,6 +9669,13 @@ static void draw_(CmdRec *r, bool indexed) {
     if (xfb_on && xm_draw) xm_follow(pr->vi, indexed ? r->x[3] : 0, r->x[2] * 4);
     begin_pass();
     if (pass_deep) depth_layers_drawn();
+    if (sc_log() > 0) {
+        uint32_t in;
+        if (layered_depth(&st.rt, &in)) {
+            if (st.rt.depth == shc.t && (shc.left & in)) shc.bad++, LOG("[shclr] BAD: drawn into layers %#x cleared early\n", shc.left & in);
+            for (uint32_t i = 0; i < 8; i++) shc.draws[i] += in >> i & 1;
+        }
+    }
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
     VkCommandBuffer cb = vk_cmd();
 
@@ -15271,6 +15380,7 @@ static void exec_list(uint64_t handle, int depth) {
                 LOG("[ct] clear-color %p mask %#x sc %d %d %d %d\n", (void *)st.rt.color[index], (uint32_t)r->x[2], st.scissor[0][0], st.scissor[0][1],
                     st.scissor[0][2], st.scissor[0][3]);
             if (index < st.rt.ncolor && st.rt.color[index]) alias_before_write(st.rt.color[index], 0, "clear");
+            sc_check();
             clear_rec = p, clear_rt = rt_rec, clear_deep = depth;
             if (index < st.rt.ncolor && st.rt.color[index]) clear(index, (int)r->x[5], x, (uint32_t)r->x[2], false, 0, false, 0, 0);
             clear_rec = 0;
@@ -15328,6 +15438,7 @@ static void exec_list(uint64_t handle, int depth) {
             }
             if (st.rt.depth) {
                 bool has_stencil = renderer_format_has_stencil(st.rt.depth->format);
+                sc_check();
                 clear_rec = p, clear_rt = rt_rec, clear_deep = depth;
                 clear(-1, 0, NULL, 0, r->x[0] != 0, r->f[0], has_stencil && r->x[2] != 0, (uint32_t)r->x[1], (uint32_t)r->x[2]);
                 clear_rec = 0;
@@ -15474,10 +15585,12 @@ static void exec_list(uint64_t handle, int depth) {
             }
             break;
         }
-        case CMD_COPY_TEXTURE_TO_TEXTURE: { const TexRefRec *t = x; copy_texture(&t[0], &t[1], r->x[6]); break; }
+        case CMD_COPY_TEXTURE_TO_TEXTURE: { const TexRefRec *t = x;
+            for (int i = 0; i < 2; i++) sc_copy((NvnTexture *)(uintptr_t)t[i].tex, &t[i].view, t[i].has_view, i);
+            copy_texture(&t[0], &t[1], r->x[6]); break; }
         case CMD_DOWNSAMPLE: { const TexRefRec *t = x; copy_texture(&t[0], &t[1], 1); break; }
-        case CMD_COPY_BUFFER_TO_TEXTURE: copy_buffer_to_texture(r->x[0], x); break;
-        case CMD_COPY_TEXTURE_TO_BUFFER: pw_op("CopyTextureToBuffer", r->x[3], 0); copy_texture_to_buffer(x, r->x[3]); break;
+        case CMD_COPY_BUFFER_TO_TEXTURE: sc_copy((NvnTexture *)(uintptr_t)((const TexRefRec *)x)->tex, &((const TexRefRec *)x)->view, ((const TexRefRec *)x)->has_view, true); copy_buffer_to_texture(r->x[0], x); break;
+        case CMD_COPY_TEXTURE_TO_BUFFER: sc_copy((NvnTexture *)(uintptr_t)((const TexRefRec *)x)->tex, &((const TexRefRec *)x)->view, ((const TexRefRec *)x)->has_view, false); pw_op("CopyTextureToBuffer", r->x[3], 0); copy_texture_to_buffer(x, r->x[3]); break;
         case CMD_COPY_BUFFER_TO_BUFFER:
             pw_op("CopyBufferToBuffer", r->x[1], r->x[2]);
             wait_why = "buffer -> buffer copy";
@@ -15527,6 +15640,7 @@ void backend_execute(uint64_t handle) {
 // before), after LARECOMP_VK_BATCH_DRAWS draws (default 400: the GPU starts on the frame while the rest is
 // translated), and with the call. LARECOMP_VK_SUBMIT_EACH=1: one submission per list, as before.
 void backend_execute_batch(const uint64_t *handles, int n) {
+    sc_frame();
     static int each = -1;
     if (each < 0) each = ENV("LARECOMP_VK_SUBMIT_EACH") != NULL;
     vk_rfx_render_start();
