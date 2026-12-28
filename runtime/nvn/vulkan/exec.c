@@ -9059,6 +9059,7 @@ static void contact_before_lighting(Prog *pr);
 static bool lit_inputs(Prog *pr);
 static Pipe *twin_pipe(Pipe *pp, Prog *twin);
 static Prog *lit_twin(Prog *pr);
+static Prog *occ_old_twin(Prog *t);
 static Prog *sun_draw(Prog *pr);
 static void sun_mark(Prog *pr);
 static bool scene_jitter(float *u, float *v);
@@ -9499,6 +9500,8 @@ static void draw_(CmdRec *r, bool indexed) {
     Pipe *const own_pp = pp;
     if (lit_ours) {  // (the lighting that reads them, once it is built - the game's own until then)
         Pipe *cp = twin_pipe(pp, lit_twin(pr));
+        Prog *old = cp ? occ_old_twin(cp->k.prog) : NULL;  // (a test switch: occ_way)
+        if (old) cp = twin_pipe(cp, old);
         if (cp) pp = cp, pr = cp->k.prog;
     } else if (sun) {
         Pipe *cp = twin_pipe(pp, sun);
@@ -12897,6 +12900,69 @@ static const char keep_glsl[] =
     "  return s.x > 0.0 ? keep * (1.0 - textureLod(sure_, at, 0.0).r) : keep;\n"
     "}\n";
 
+// (debug) What the reflections' occlusion costs and looks like beside the way before, in one build. LARECOMP_REFL_OCC=0:
+// without it, 2: the way before (ten texture reads); LARECOMP_REFL_OCC_ALT=<n>: this way for n frames, the one
+// before for n, without for n, and so on
+static int occ_way(void) {
+    extern uint64_t renderer_exec_frame(void);
+    static int way = -1, alt;
+    if (way < 0) way = getenv("LARECOMP_REFL_OCC") ? atoi(getenv("LARECOMP_REFL_OCC")) : 1, alt = getenv("LARECOMP_REFL_OCC_ALT") ? atoi(getenv("LARECOMP_REFL_OCC_ALT")) : 0;
+    static const int turn[3] = {1, 2, 0};
+    return alt > 0 ? turn[renderer_exec_frame() / (uint64_t)alt % 3] : way;
+}
+static const char keep_old_glsl[] =
+    "float keep_d; vec3 keep_n;\n"
+    "float caps_(float ca, float cb, vec3 a, vec3 b) {\n"
+    "  float ra = acos(clamp(ca, 0.0, 1.0)), rb = acos(clamp(cb, 0.0, 1.0)), d = acos(clamp(dot(a, b), -1.0, 1.0)), lo = abs(ra - rb);\n"
+    "  return smoothstep(0.0, 1.0, 1.0 - clamp((d - lo) / max(ra + rb - lo, 1e-3), 0.0, 1.0)) * (1.0 - max(ca, cb));\n"
+    "}\n"
+    "float keep_(vec3 R, float lod, int size) {\n"
+    "  float rough = lod / max(log2(float(size)), 1.0);\n"
+    "  vec4 a = rscale[LIT_ROW + 1], s = rscale[LIT_ROW + 2];\n"
+    "  if (a.w + s.x <= 0.0) return 1.0;\n"
+    "  ivec2 ip = ivec2(gl_FragCoord.xy), last = ivec2(a.xy) - 1;\n"
+    "  vec2 zk = vec2(as_f(cb5[14][3]), as_f(cb5[15][3]));\n"
+    "  float w = 1.0 / (texelFetch(t1, ip, 0).r * zk.x + zk.y), n = 0.0, sure = 0.0;\n"
+    "  vec2 hp = (gl_FragCoord.xy - 0.5) * 0.5, b = floor(hp), fr = hp - b;\n"
+    "  vec4 o = vec4(0.0);\n"
+    "  for (int i = 0; i < 4; i++) {\n"
+    "    ivec2 o2 = ivec2(i & 1, i >> 1), q = clamp(ivec2(b) + o2, ivec2(0), last);\n"
+    "    float k = ((o2.x == 1 ? fr.x : 1.0 - fr.x) * (o2.y == 1 ? fr.y : 1.0 - fr.y) + 1e-3) *\n"
+    "              exp(-abs(1.0 / (texelFetch(hdep_, q, 0).r * zk.x + zk.y) - w) / (0.02 * w + 0.02));\n"
+    "    if (a.w > 0.0) o += k * texelFetch(open_, q, 0);\n"
+    "    if (s.x > 0.0) sure += k * texelFetch(sure_, q, 0).r;\n"
+    "    n += k;\n"
+    "  }\n"
+    "  if (n < 1e-6) return 1.0;\n"
+    "  float keep = 1.0;\n"
+    "  o /= n;\n"
+    "  if (a.w > 0.0 && o.r < 0.998) {\n"
+    "    uvec3 g = uvec3(texelFetch(t2, ip, 0).rgb * 255.0 + 0.5);\n"
+    "    vec2 e = vec2(float(g.r * 16u + (g.g >> 4)), float((g.g & 15u) * 256u + g.b)) / 4095.0 * 2.0 - 1.0;\n"
+    "    vec3 N = vec3(e, 1.0 - abs(e.x) - abs(e.y));\n"
+    "    if (N.z < 0.0) N.xy = (1.0 - abs(e.yx)) * vec2(e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0);\n"
+    "    N = normalize(N); R = normalize(R);\n"
+    "    vec3 B = normalize(o.gba * 2.0 - 1.0 + N * 1e-3);\n"
+    "    float v = pow(o.r, 0.625), cs = exp2(-3.32193 * max(rough * rough, 0.01));\n"
+    "    float all = caps_(0.0, cs, N, R), open = caps_(sqrt(1.0 - v), cs, B, R);\n"
+    "    keep = mix(1.0, clamp(open / max(all, 1e-3), 0.0, 1.0), smoothstep(0.03, 0.35, 1.0 - v));\n"
+    "    keep = min(1.0, mix(1.0, keep, min(a.z, 1.0)) / max(mix(1.0, o.r, a.z), 0.02));\n"
+    "  }\n"
+    "  return keep * (1.0 - clamp(sure / n, 0.0, 1.0));\n"
+    "}\n";
+// The lighting's twin t with that one in place of keep_glsl: t's own twin. NULL: still building, or not this frame's way
+static Prog *occ_old_twin(Prog *t) {
+    if (occ_way() != 2 || t->twin_none) return NULL;
+    Prog *o = t->twin;
+    if (!o) {
+        char *m = strdup(t->fi->msl), *a = strstr(m, "float keep_d = 0.0;"), *e = a ? strstr(a, "\nvoid main") : NULL;
+        if (!e) { free(m); t->twin_none = true; return NULL; }
+        o = twin_make(t, TWIN_LIGHT, splice(m, a, (size_t)(e - a), keep_old_glsl));
+        o->hash[1] ^= 0x6f6c64;  // (a name of its own again: twin_make)
+    }
+    return atomic_load(&o->state) == 1 ? o : NULL;
+}
+
 // The lighting program pr's twin; NULL: still building, or a shader without any of the places to change
 static Prog *lit_twin(Prog *pr) {
     if (pr->twin_none) return NULL;
@@ -13181,11 +13247,9 @@ static bool lit_inputs(Prog *pr) {
     memset(lit_view, 0, sizeof lit_view), memset(lit_row, 0, sizeof lit_row);
     lit_view[0] = contact_view, lit_row[0][0] = contact_view != VK_NULL_HANDLE;
     // the ambient occlusion and the reflections are of the frame's main view: not for another scene's lighting (its own depth or camera)
-    static int occ = -1;  // (LARECOMP_REFL_OCC=0: the reflections as without occlusion)
-    if (occ < 0) occ = !getenv("LARECOMP_REFL_OCC") || atoi(getenv("LARECOMP_REFL_OCC")) != 0;
     NvnTexEntry *de = gtao_tex_entry(pr->fi, 1);
     const Range *cam = &st.ubuf[1][2];
-    bool ao = gtao.ao && occ && light_alt() && gtao.pc[30] < 2;
+    bool ao = gtao.ao && occ_way() && light_alt() && gtao.pc[30] < 2;
     if (ao && gtao.ready == renderer_exec_frame() + 1 && gtao.hdep && de && de->tex == gtao.dtex && cam->addr && cam->size >= 22 * 16 &&
         !memcmp((const float *)(uintptr_t)cam->addr + 12 * 4, gtao.cam, sizeof gtao.cam) && lit_twin(pr) && pr->refl_part) {
         lit_view[1] = gtao.ao;
