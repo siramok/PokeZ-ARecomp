@@ -222,7 +222,7 @@ static bool apply_tilt(int removed) {  // false: not set up yet (or not the name
 // would (move_360, blur_removal, dpad_move: 0 / 1; Cosmetics colour rows: a palette name or #RRGGBB - tunic, hearts,
 // hair, shield, skin, leaves, grass, sand; enemy_colours: 0 / 1 / 2; screen_filter: 0-3; Upscaling quality:
 // temporal_aa_render, dlss_render, xess_render: percent, upscaling_dynamic: 0 / 1).
-static void setting_at_tick(void) {
+void setting_at_tick(void) {
     static const char *spec;
     static int init;
     static uint64_t last;
