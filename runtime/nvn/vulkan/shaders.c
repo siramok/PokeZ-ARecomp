@@ -486,6 +486,228 @@ static const char *builtin_src(const char *name, int *stage) {
                "  mv = cam + o * k;\n"
                "}\n";
     }
+    // ---- motion blur (exec.c mblur_apply). A blur is half of its length: the picture's time is the middle of it.
+    // mblur_pack.frag, a pixel of the scene: xy its blur in pixels of the shown picture (len: the share of the frame's motion,
+    // what is taken off, the longest, a turn's share), z log2 of its depth, w 1 where a thing standing still begins next to it,
+    // in front of it: the shown picture is finer than the scene, its edge pixels reach over by one of the scene's. scl.z 1: some
+    // characters' own motion is missing. They have exactly the camera's then, and stay sharp instead (stencil 0x30, fsr2_mv.frag).
+    // scl.w 1: the plants' swaying is in the motion too (objmv_plants), and is taken out again (stencil 2)
+    if (!strcmp(name, "mblur_pack.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform usampler2D sten;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D dep;\n"
+               "layout(set = 0, binding = 2) uniform sampler2D mot;\n"
+               "layout(push_constant) uniform P { mat4 to_prev; vec4 jit, len, scl; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "vec2 camera(ivec2 i, float d) {\n"
+               "  vec2 uv = (vec2(i) + 0.5 - pc.jit.xy) * pc.jit.zw;\n"
+               "  vec4 c = pc.to_prev * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);\n"
+               "  return c.w > 0.0 ? (vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) - uv) / pc.jit.zw : vec2(0.0);\n"
+               "}\n"
+               "vec2 blur(ivec2 i, float d) {\n"
+               "  vec2 v = texelFetch(mot, i, 0).xy;\n"
+               "  if (pc.scl.z + pc.scl.w > 0.0) {\n"
+               "    uint s = texelFetch(sten, i, 0).r;\n"
+               "    vec2 cam = camera(i, d);\n"
+               "    if (pc.scl.z > 0.0 && (s & 0xF0u) == 0x30u && distance(v, cam) < 0.03 + 0.002 * length(v)) return vec2(0.0);\n"
+               "    if (pc.scl.w > 0.0 && s == 2u) v = cam;\n"
+               "  }\n"
+               "  float vv = dot(v, v);\n"
+               "  if (!(vv > 1e-6 && vv < 1e10)) return vec2(0.0);\n"
+               "  float turn = clamp(dot(v, camera(i, 1e-7)) / vv, 0.0, 1.0);\n"
+               "  v *= pc.scl.xy;\n"
+               "  float l = length(v), t = min(max(l * pc.len.x - pc.len.y, 0.0) * mix(1.0, pc.len.w, turn), pc.len.z);\n"
+               "  return v * (0.5 * t / l);\n"
+               "}\n"
+               "void main() {\n"
+               "  ivec2 i = ivec2(gl_FragCoord.xy), hi = ivec2(1.0 / pc.jit.zw + 0.5) - 1;\n"
+               "  float d = max(texelFetch(dep, i, 0).r, 1e-7), still = 0.0;\n"
+               "  const ivec2 by[4] = ivec2[](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));\n"
+               "  for (int k = 0; k < 4; k++) {\n"
+               "    ivec2 n = clamp(i + by[k], ivec2(0), hi);\n"
+               "    float e = texelFetch(dep, n, 0).r;\n"
+               "    if (e > d * 1.1) still = max(still, 1.0 - min(length(blur(n, e)), 1.0));\n"
+               "  }\n"
+               "  o = vec4(blur(i, d), log2(d), still);\n"
+               "}\n";
+    }
+    // the longest of a.z pixels in a row (a.xy: across, then down), of a picture of b.xy pixels: a tile's
+    if (!strcmp(name, "mblur_tile.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(push_constant) uniform P { vec4 a, b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 dir = ivec2(pc.a.xy), hi = ivec2(pc.b.xy) - 1;\n"
+               "  int k = int(pc.a.z);\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy) * (dir * (k - 1) + 1);\n"
+               "  vec2 best = vec2(0.0);\n"
+               "  for (int i = 0; i < k; i++) {\n"
+               "    vec2 v = texelFetch(t0, min(p + dir * i, hi), 0).xy;\n"
+               "    if (dot(v, v) > dot(best, best)) best = v;\n"
+               "  }\n"
+               "  o = vec4(best, 0.0, 0.0);\n"
+               "}\n";
+    }
+    // ... and of the 3 x 3 tiles, a corner's only if it runs towards this one (Guertin, McGuire and Nowrouzezahrai 2014).
+    // a.xy: how many tiles
+    if (!strcmp(name, "mblur_around.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(push_constant) uniform P { vec4 a; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy), hi = ivec2(pc.a.xy) - 1;\n"
+               "  vec2 best = vec2(0.0);\n"
+               "  for (int y = -1; y <= 1; y++)\n"
+               "    for (int x = -1; x <= 1; x++) {\n"
+               "      ivec2 n = p + ivec2(x, y);\n"
+               "      if (any(lessThan(n, ivec2(0))) || any(greaterThan(n, hi))) continue;\n"
+               "      vec2 v = texelFetch(t0, n, 0).xy;\n"
+               "      if (x * y != 0 && v.x * v.y * float(x * y) <= 0.0) continue;\n"
+               "      if (dot(v, v) > dot(best, best)) best = v;\n"
+               "    }\n"
+               "  o = vec4(best, 0.0, 0.0);\n"
+               "}\n";
+    }
+    // Is there anything to blur? t0: the longest of each row of tiles, a.y rows. The one pixel is the command that draws the
+    // picture aside and the blur (VkDrawIndirectCommand): no corners where nothing is. As mblur.frag, below a quarter pixel
+    if (!strcmp(name, "mblur_any.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(push_constant) uniform P { vec4 a; } pc;\n"
+               "layout(location = 0) out uvec4 o;\n"
+               "void main() {\n"
+               "  float l = 0.0;\n"
+               "  for (int y = 0; y < int(pc.a.y); y++) {\n"
+               "    vec2 v = texelFetch(t0, ivec2(0, y), 0).xy;\n"
+               "    l = max(l, dot(v, v));\n"
+               "  }\n"
+               "  o = uvec4(l < 0.0625 ? 0u : 3u, 1u, 0u, 0u);\n"
+               "}\n";
+    }
+    if (!strcmp(name, "mblur_aside.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() { o = texelFetch(t0, ivec2(gl_FragCoord.xy), 0); }\n";
+    }
+    // The blur itself. to: shown pixels to the scene's, and its jitter; sz: 1 / size, a tile, the most samples; prm: how far
+    // noise moves a sample (1: half way to the next), its phase, how much more a pixel next to something still keeps of itself;
+    // lim: the scene's and the shown picture's size (Dynamic resolution: a part of their images).
+    // Colours are averaged as light, by a square: a little under the display's 2.2, which holds small bright spots back.
+    // mblur.frag goes through the time the picture is open in pairs of samples. Is there something in front, on the longest
+    // motion around (m), that comes by here at that moment? Then its colour, else what the pixel itself passes on its own way -
+    // but not what stands still in front of that (the character): such a sample is left out. Tiles without any: discarded
+#define MBLUR_COMMON \
+               "layout(set = 0, binding = 0) uniform sampler2D col;\n" \
+               "layout(set = 0, binding = 1) uniform sampler2D pck;\n" \
+               "layout(set = 0, binding = 2) uniform sampler2D til;\n" \
+               "layout(push_constant) uniform P { vec4 to, sz, prm, lim; } pc;\n" \
+               "layout(location = 0) out vec4 o;\n" \
+               "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n" \
+               "vec4 at(vec2 p) { return texelFetch(pck, clamp(ivec2(p * pc.to.xy + pc.to.zw), ivec2(0), ivec2(pc.lim.xy) - 1), 0); }\n" \
+               "vec3 light(vec2 p) { vec3 c = textureLod(col, clamp(p, vec2(0.5), pc.lim.zw - 0.5) * pc.sz.xy, 0.0).rgb; return c * c; }\n" \
+               "float front(float zs, float zc) { return clamp((zs - zc) * 7.0, 0.0, 1.0); }\n"  /* 1: at least a tenth nearer */ \
+               "float reach(vec2 b, vec2 u, float d) {\n"  /* does a thing with the blur b come by d pixels away, towards u? */ \
+               "  float l = length(b), c = dot(b, u) / max(l, 1e-4);\n" \
+               "  return clamp(l - d + 1.0, 0.0, 1.0) * clamp(2.0 * l, 0.0, 1.0) * c * c;\n" \
+               "}\n" \
+               "vec2 longest(vec2 p, float n) {\n"  /* its tile's, or one up to a quarter of a tile further: hides their borders */ \
+               "  vec2 t = (p * pc.to.xy + pc.to.zw) / pc.sz.z + (vec2(n, ign(p.yx + 17.0)) - 0.5) * 0.5;\n" \
+               "  return texelFetch(til, clamp(ivec2(floor(t)), ivec2(0), (ivec2(pc.lim.xy) - 1) / int(pc.sz.z)), 0).xy;\n" \
+               "}\n"
+    if (!strcmp(name, "mblur.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n" MBLUR_COMMON
+               "void main() {\n"
+               "  vec2 p = gl_FragCoord.xy;\n"
+               "  float n = fract(ign(p) + pc.prm.y);\n"
+               "  vec2 m = longest(p, n);\n"
+               "  float lm = length(m);\n"
+               "  if (lm < 0.25) discard;\n"
+               "  vec4 c = at(p), pic = textureLod(col, p * pc.sz.xy, 0.0);\n"
+               "  float lc = length(c.xy), moved = 0.0;\n"
+               "  bool own = lc >= 0.25;\n"
+               "  vec2 um = m / lm, uc = c.xy / max(lc, 1e-4);\n"
+               "  float same = own ? clamp((abs(dot(um, uc)) - 0.95) * 25.0, 0.0, 1.0) : 0.0;\n"
+               "  int pairs = clamp(int(ceil(lm / 3.0)), 3, int(pc.sz.w));\n"
+               "  float all = 1.0 + c.w * pc.prm.z * float(pairs);\n"
+               "  vec3 cc = pic.rgb * pic.rgb, sum = cc * all;\n"
+               "  for (int i = 0; i < pairs; i++) {\n"
+               "    float s = (float(2 * i) + 0.5 + (n - 0.5) * pc.prm.x) / float(pairs) - 1.0, t = s + 1.0 / float(pairs);\n"
+               "    if ((i & 1) == 1) { float x = s; s = t; t = x; }\n"
+               "    vec2 pa = p + m * s;\n"
+               "    vec4 a = at(pa);\n"
+               "    float da = abs(s) * lm, fr = front(a.z, c.z), f = fr * reach(a.xy, um, da);\n"
+               "    float wa = same * clamp(lc - da + 1.0, 0.0, 1.0) * (1.0 - fr) * (1.0 - a.w), wb = 1.0;\n"
+               "    vec3 ca = vec3(0.0), cb = cc;\n"
+               "    if (f + wa > 0.0) ca = light(pa);\n"
+               "    if (own) {\n"
+               "      vec2 pb = p + c.xy * t;\n"
+               "      vec4 b = at(pb);\n"
+               "      wb = (1.0 - front(b.z, c.z) * (1.0 - reach(b.xy, uc, abs(t) * lc))) * (1.0 - b.w);\n"
+               "      if (wb > 0.0) cb = light(pb);\n"
+               "    }\n"
+               "    float g = (1.0 - f) * min(wa + wb, 1.0);\n"
+               "    sum += f * ca + g * (wa * ca + wb * cb) / max(wa + wb, 1e-4);\n"
+               "    all += f + g;\n"
+               "    moved += f;\n"
+               "  }\n"
+               "  if (!own && moved == 0.0) discard;\n"
+               "  o = vec4(sqrt(sum / all), pic.a);\n"
+               "}\n";
+    }
+    // (LARECOMP_MBLUR_LEAN=1, to compare) one sample at a time, along the longest motion only
+    if (!strcmp(name, "mblur_lean.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n" MBLUR_COMMON
+               "void main() {\n"
+               "  vec2 p = gl_FragCoord.xy;\n"
+               "  float n = fract(ign(p) + pc.prm.y);\n"
+               "  vec2 m = longest(p, n);\n"
+               "  float lm = length(m);\n"
+               "  if (lm < 0.25) discard;\n"
+               "  vec4 c = at(p), pic = textureLod(col, p * pc.sz.xy, 0.0);\n"
+               "  float lc = length(c.xy), moved = 0.0;\n"
+               "  vec2 um = m / lm;\n"
+               "  float cs = dot(um, c.xy) / max(lc, 1e-4);\n"
+               "  int taps = clamp(int(ceil(lm / 2.0)), 4, int(pc.sz.w));\n"
+               "  float all = 1.0 + c.w * pc.prm.z * 0.5 * float(taps);\n"
+               "  vec3 cc = pic.rgb * pic.rgb, sum = cc * all;\n"
+               "  for (int i = 0; i < taps; i++) {\n"
+               "    float t = (float(2 * i) + 1.0 + (n - 0.5) * 2.0 * pc.prm.x) / float(taps) - 1.0, d = abs(t) * lm;\n"
+               "    vec2 q = p + m * t;\n"
+               "    vec4 s = at(q);\n"
+               "    float fr = front(s.z, c.z), r = reach(s.xy, um, d), mine = clamp(lc - d + 1.0, 0.0, 1.0) * clamp(2.0 * lc, 0.0, 1.0);\n"
+               "    float w = max(fr * r, mine * cs * cs * (1.0 - fr)) * (1.0 - s.w);\n"
+               "    float v = (1.0 - w) * (1.0 - mine * max(fr * (1.0 - r), s.w));\n"
+               "    if (w > 0.0) sum += w * light(q);\n"
+               "    sum += v * cc;\n"
+               "    all += w + v;\n"
+               "    moved += w;\n"
+               "  }\n"
+               "  if (moved == 0.0) discard;\n"
+               "  o = vec4(sqrt(sum / all), pic.a);\n"
+               "}\n";
+    }
+    // (LARECOMP_MBLUR_DEBUG) prm.w 1: the tiles' longest, 2: each pixel's own, 3: next to something still
+    if (!strcmp(name, "mblur_debug.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n" MBLUR_COMMON
+               "void main() {\n"
+               "  vec2 p = gl_FragCoord.xy, v = texelFetch(til, clamp(ivec2((p * pc.to.xy + pc.to.zw) / pc.sz.z), ivec2(0), (ivec2(pc.lim.xy) - 1) / int(pc.sz.z)), 0).xy;\n"
+               "  vec4 c = at(p), pic = textureLod(col, p * pc.sz.xy, 0.0);\n"
+               "  if (pc.prm.w > 1.5) v = c.xy;\n"
+               "  vec3 s = pc.prm.w > 2.5 ? vec3(c.w, 0.0, 0.0) : vec3(length(v), abs(v)) * pc.to.x * vec3(0.05);\n"
+               "  o = vec4(mix(pic.rgb, s, 0.7), pic.a);\n"
+               "}\n";
+    }
     // DLAA for the clothing screen's character (exec.c pv_resolve), before DLSS: its motion vectors as fsr2_mv's, through
     // the character's own transform (camera x its model matrix: the camera stays, the model turns), none where nothing
     // was drawn (alpha 0); and its alpha as a grey picture, resolved by a DLSS feature of its own.

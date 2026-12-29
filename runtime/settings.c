@@ -367,6 +367,7 @@ void settings_load(void) {
         else if (!strcmp(key, "aniso16")) g_settings.aniso16 = atoi(val) != 0;
         else if (!strcmp(key, "depth_of_field")) g_settings.dof = atoi(val) != 0;
         else if (!strcmp(key, "bloom")) g_settings.bloom = atoi(val) != 0;
+        else if (!strcmp(key, "motion_blur")) { int v = atoi(val); g_settings.motion_blur = v < 0 ? 0 : v > 3 ? 3 : v; }
         else if (!strcmp(key, "field_of_view")) g_settings.fov = atoi(val);
         else if (!strcmp(key, "operation_mode")) g_settings.opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
         else if (!strcmp(key, "dynamic_res")) g_settings.game_drs = !strcmp(val, "game");
@@ -551,6 +552,7 @@ void settings_save(void) {
     fprintf(f, "appear_distance = %d\nloading_distance = %d\n", g_settings.appear_dist, g_settings.load_dist);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
     fprintf(f, "depth_of_field = %d\nbloom = %d\nfield_of_view = %d\n", g_settings.dof, g_settings.bloom, g_settings.fov);
+    fprintf(f, "motion_blur = %d\n", g_settings.motion_blur);
     fprintf(f, "hdr = %d\n", g_settings.hdr);
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper_white_nits = %d\n", g_settings.hdr_paper);
