@@ -47,6 +47,7 @@ void hdpack_rows(bool in_game);  // runtime/ui/launcher_hdpack.h: the HD texture
 #else
 #include "imgui_impl_vulkan.h"
 extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.cpp
+extern "C" void vk_imgui_fonts_reload(void);
 // runtime/nvn/vulkan/device.c: the command buffer ImGui records into (a secondary one the recorder thread executes in
 // the window image's commands, or that buffer itself after the recorder caught up), then handed back
 extern "C" void *vk_overlay_begin(void *window_cmd);
@@ -103,9 +104,11 @@ extern "C" bool vk_fsr4_available(void);
 #endif
 #ifdef _WIN32
 #include "../nvn/vulkan/vk_fsr2.h"  // (vk_fsr3_state)
+#include "../nvn/vulkan/vk_xess.h"  // (vk_xess_why)
 extern "C" int vk_dx12_state(void);  // (vulkan/device.c: 1 runs, -1 its files weren't there at the start, 0 Vulkan)
 #endif
 }
+#include "../nvn/vulkan/xess_rules.h"  // (every system: menu_video.h has the modes' names and sizes)
 
 #define TR(en, pt) UI_TR(en, pt)  // (runtime/settings.h: English, or Portuguese as the start screen's PT | EN)
 
@@ -291,7 +294,7 @@ static void set_open(bool open) {
         g_settings.dx12 = !g_rs.dx12;
     g_open.store(open);
 #ifdef _WIN32
-    if (open) g_menu_opens++, vk_fsr3_look_again();  // (the DLLs looked for again)
+    if (open) g_menu_opens++, vk_fsr3_look_again(), vk_xess_look_again();  // (the DLLs looked for again)
 #endif
     input_reset();  // nothing held while the menu had focus leaks into the game
     bind_capture_cancel();
@@ -590,18 +593,26 @@ static void style_init(void) {
 }
 
 
-#ifdef __APPLE__
-static void init(id<MTLDevice> dev) {
-#else
-static void init(void) {
-#endif
-    IMGUI_CHECKVERSION();
-    g_ctx = ImGui::CreateContext();
-    ImGui::SetCurrentContext(g_ctx);
+// The menu's fonts; Chinese (runtime/ui_lang.h): the characters its lines use, from the system's CJK font, merged into
+// each (big sizes drawn at most ~64 px high and scaled). Built again when the language changes (on the start screen,
+// back there after a reboot: menu_frame).
+static bool g_fonts_zh;
+static void menu_fonts(void) {
     ImGuiIO &io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-    io.IniFilename = NULL;
+    g_font = g_font_big = g_menu_font = g_menu_font_big = NULL;
+    g_fonts_zh = ui_zh_ready();
+    int cjk_face = 0;
+    const char *cjk_file = g_fonts_zh ? ui_zh_font(&cjk_face) : NULL;
+    auto cjk = [&](float px) {
+        if (!cjk_file) return;
+        ImFontConfig c;
+        c.MergeMode = true;
+        c.FontNo = cjk_face;
+        c.OversampleH = c.OversampleV = 1;
+        c.RasterizerDensity = px > 64 ? 64 / px : 1;
+        io.Fonts->AddFontFromFileTTF(cjk_file, px, &c, (const ImWchar *)ui_zh_glyph_ranges());
+    };
+    if (g_fonts_zh) io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
     ImFontConfig cfg;
     cfg.OversampleH = 2;
     char dejavu[1024];  // none of the system's: the bundled DejaVu Sans (third_party/fonts/DejaVu, in every release)
@@ -613,11 +624,12 @@ static void init(void) {
         if (!p) continue;
         if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
         else continue;
-        if (!g_font) g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg);
+        if (!g_font) g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg), cjk(34);
         if (g_font && !g_font_big) {
             ImFontConfig b = cfg;
             b.FontNo = 0;
             g_font_big = io.Fonts->AddFontFromFileTTF(p, 56, &b);
+            if (g_font_big) cjk(56);
 #ifdef _WIN32
             if (g_font_big) {
                 if (FILE *f = fopen("C:/Windows/Fonts/meiryo.ttc", "rb")) {
@@ -638,11 +650,28 @@ static void init(void) {
     if (const char *f = getenv("LARECOMP_MENU_FONT")) strlcpy(baloo, f, sizeof baloo);  // (test) another weight / face
     if (getenv("LARECOMP_MENU_FONT") || rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo)) {
         g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 39, &cfg);
+        cjk(39);
         g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 72, &cfg);
+        cjk(72);
     }
     if (!g_font) g_font = io.Fonts->AddFontDefault();
     if (!g_font_big) g_font_big = g_font;
     if (!g_menu_font || !g_menu_font_big) g_menu_font = g_font, g_menu_font_big = g_font_big;
+}
+
+#ifdef __APPLE__
+static void init(id<MTLDevice> dev) {
+#else
+static void init(void) {
+#endif
+    IMGUI_CHECKVERSION();
+    g_ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(g_ctx);
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    io.IniFilename = NULL;
+    menu_fonts();
     style_init();
 #ifdef __APPLE__
     ImGui_ImplMetal_Init(dev);
@@ -717,10 +746,10 @@ static void dlss_model_choice(void) {
 
 #ifdef _WIN32
 // ---- options that can't run: the DLL, its folder and what is wrong with it, under the option (opt_note) and in the log
-enum { DLL_DLSS, DLL_DLSSG, DLL_FFX_LOADER, DLL_FFX_UPSCALER, DLL_DZN, DLL_DXIL, DLL_D3D12CORE, DLL_N };
+enum { DLL_DLSS, DLL_DLSSG, DLL_FFX_LOADER, DLL_FFX_UPSCALER, DLL_DZN, DLL_DXIL, DLL_D3D12CORE, DLL_XESS, DLL_N };
 static const char *const dll_files[DLL_N][2] = {  // (subfolder of the program's folder, name)
     {"", "nvngx_dlss.dll"}, {"", "nvngx_dlssg.dll"}, {"", "amd_fidelityfx_loader_vk.dll"}, {"", "amd_fidelityfx_upscaler_vk.dll"},
-    {"dx12", "vulkan_dzn.dll"}, {"dx12", "dxil.dll"}, {"D3D12", "D3D12Core.dll"}};
+    {"dx12", "vulkan_dzn.dll"}, {"dx12", "dxil.dll"}, {"D3D12", "D3D12Core.dll"}, {"", "libxess.dll"}};
 
 // dll_check's answer, asked again when F1 opens or one of these options changes (not every frame)
 static unsigned dll_error(int i) {
@@ -751,9 +780,11 @@ static void file_note(const char *what, int i, unsigned err) {
     if (strlen(dll_folder()) <= 80) snprintf(dir, sizeof dir, "%s%s%s", dll_folder(), sub[0] ? "\\" : "", sub);
     else if (sub[0]) snprintf(dir, sizeof dir, TR("the %s folder next to lasrecomp.exe", "a pasta %s ao lado do lasrecomp.exe"), sub);
     else snprintf(dir, sizeof dir, "%s", TR("the folder of lasrecomp.exe", "a pasta do lasrecomp.exe"));
-    // (NVIDIA's two aren't shipped: README.md; the others are in the release, tools/za/dist.sh)
+    // (NVIDIA's two and Intel's aren't shipped: README.md; the others are in the release, tools/za/dist.sh)
     const char *from = i == DLL_DLSS || i == DLL_DLSSG ? TR("It is NVIDIA's file and doesn't come with ZA Recomp.",
                                           "É um arquivo da NVIDIA e não vem com o ZA Recomp.")
+                     : i == DLL_XESS ? TR("It is Intel's file and doesn't come with ZA Recomp.",
+                                          "É um arquivo da Intel e não vem com o ZA Recomp.")
                                      : TR("It comes with ZA Recomp. Unzip the download again.",
                                           "Ele vem com o ZA Recomp. Extraia o download de novo.");
     if (err == DLL_MISSING)
@@ -879,6 +910,68 @@ static void fsr3_note(void) {
         if (state < 0 && err) file_note(what, DLL_FFX_LOADER, err);
         return;
     }
+    problem_note(text);
+}
+
+// Intel XeSS chosen: a note while it gets ready, or why FSR runs in its place. (On the start screen it isn't started yet:
+// only its files can be told there)
+static void xess_note(void) {
+    int code;
+    const int state = vk_xess_state(), why = vk_xess_why(&code);
+    if (state == XESS_READY) return;
+    if (state == XESS_BUILDING) {
+        opt_note(TR("XeSS is getting ready.", "O XeSS está se preparando."));
+        return;
+    }
+    const char *what = TR("XeSS isn't running (FSR is used).", "O XeSS não está ativo (o FSR é usado).");
+    const char *say = NULL;
+    char text[900];
+    if (why == XESS_WHY_NEVER)
+        say = TR("LARECOMP_XESS=0 turns it off.", "LARECOMP_XESS=0 o desliga.");
+    else if (why == XESS_WHY_DX12 || (why == XESS_WHY_NONE && g_settings.dx12))
+        say = TR("It needs Graphics API set to Vulkan.", "Ele precisa da API gráfica em Vulkan.");
+    else if (dll_error(DLL_XESS)) {
+        file_note(what, DLL_XESS, dll_error(DLL_XESS));
+        return;
+    } else if ((why == XESS_WHY_D3D12 || why == XESS_WHY_NONE) && dll_error(DLL_D3D12CORE)) {
+        file_note(what, DLL_D3D12CORE, dll_error(DLL_D3D12CORE));
+        return;
+    } else if (why == XESS_WHY_NONE || why == XESS_WHY_FILE)  // (not started yet; there by now: looked at again in a moment)
+        return;
+    else if (why == XESS_WHY_LOAD) {
+        file_note(what, DLL_XESS, (unsigned)code);
+        return;
+    } else if (why == XESS_WHY_RUNTIME)
+        say = TR("libxess.dll needs Microsoft's Visual C++ Redistributable (x64), version 14.40 or newer. Install the latest one.",
+                 "O libxess.dll precisa do Visual C++ Redistributable (x64) da Microsoft, versão 14.40 ou mais nova. Instale o mais recente.");
+    else if (why == XESS_WHY_OLD)
+        say = TR("libxess.dll is too old or not the right file. Replace it with the one from Intel's XeSS SDK.",
+                 "O libxess.dll é antigo demais ou não é o arquivo certo. Substitua-o pelo do XeSS SDK da Intel.");
+    else if (why == XESS_WHY_UNSIGNED)
+        say = TR("libxess.dll isn't signed by Intel, so it isn't loaded. Use the one from Intel's XeSS SDK (bin/libxess.dll).",
+                 "O libxess.dll não tem a assinatura da Intel, então não é carregado. Use o do XeSS SDK da Intel (bin/libxess.dll).");
+    else if (why == XESS_WHY_RESTART)
+        say = TR("It needs a game restart.", "Precisa reiniciar o jogo.");
+    else if (why == XESS_WHY_UNKNOWN)
+        say = TR("This libxess.dll asks for something this version of ZA Recomp doesn't know. Try a newer ZA Recomp or an older libxess.dll.",
+                 "Este libxess.dll pede algo que esta versão do ZA Recomp não conhece. Tente um ZA Recomp mais novo ou um libxess.dll mais antigo.");
+    else if (why == XESS_WHY_STOPPED)
+        say = TR("It stopped after errors. Change its settings to start it again.",
+                 "Parou após erros. Mude as configurações dele para iniciar de novo.");
+    else if (why == XESS_WHY_CARD)
+        say = TR("This card or its driver doesn't have what it needs. A newer driver may help.",
+                 "Esta placa ou o driver dela não tem o que ele precisa. Um driver mais novo pode ajudar.");
+    else {
+        snprintf(text, sizeof text,
+                 why == XESS_WHY_D3D12
+                     ? TR("%s D3D12\\D3D12Core.dll doesn't work here (error %08x). It comes with ZA Recomp. Unzip the download again.",
+                          "%s O D3D12\\D3D12Core.dll não funciona aqui (erro %08x). Ele vem com o ZA Recomp. Extraia o download de novo.")
+                     : TR("%s This card or driver didn't start it (error %d).", "%s Esta placa ou driver não o iniciou (erro %d)."),
+                 what, code);
+        problem_note(text);
+        return;
+    }
+    snprintf(text, sizeof text, "%s %s", what, say);
     problem_note(text);
 }
 
@@ -1928,49 +2021,49 @@ static void rows_compat(bool in_game, bool la) {
             {"Prepare shaders at start", "Preparar shaders no início"},
             {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
         static const char *const does[GPU_COMPAT_N][2] = {
-            {"Draws 3D models with fewer shaders to build, which raises the FPS. Auto turns it off on AMD cards as a "
+            {N_("Draws 3D models with fewer shaders to build, which raises the FPS. Auto turns it off on AMD cards as a "
              "precaution, where On may raise the FPS, and on Intel's old Windows driver, which draws a black picture "
-             "with it.",
+             "with it."),
              "Desenha os modelos 3D com menos shaders para montar, o que aumenta o FPS. Auto desliga em placas AMD "
              "por precaução, onde Ligado pode aumentar o FPS, e no driver antigo da Intel no Windows, que mostra a "
              "tela preta com isso."},
-            {"The CPU prepares the next frame while the GPU still draws the current one, which raises the FPS. Auto "
+            {N_("The CPU prepares the next frame while the GPU still draws the current one, which raises the FPS. Auto "
              "turns it on where it is known to work with your graphics card and system. Where Auto leaves it off, On may "
-             "still raise the FPS.",
+             "still raise the FPS."),
              "A CPU prepara o próximo quadro enquanto a GPU ainda desenha o atual, o que aumenta o FPS. Auto liga "
              "onde se sabe que funciona com a sua placa de vídeo e o seu sistema. Onde Auto deixa desligado, Ligado "
              "ainda pode aumentar o FPS."},
-            {"Rewrites the game's shaders in a simpler form. Without it, some drivers draw dots over clothes and hair. "
-             "Auto turns it on for every GPU.",
+            {N_("Rewrites the game's shaders in a simpler form. Without it, some drivers draw dots over clothes and hair. "
+             "Auto turns it on for every GPU."),
              "Reescreve os shaders do jogo de uma forma mais simples. Sem isso, alguns drivers desenham pontos sobre "
              "roupas e cabelos. Auto liga em todas as GPUs."},
-            {"Keeps the animated shapes of characters in video memory, which raises the FPS. Auto turns it off on AMD "
+            {N_("Keeps the animated shapes of characters in video memory, which raises the FPS. Auto turns it off on AMD "
              "cards as a precaution, where On may raise the FPS. It does nothing with drivers that can't use the game's "
-             "memory directly.",
+             "memory directly."),
              "Guarda as formas animadas dos personagens na memória de vídeo, o que aumenta o FPS. Auto desliga em "
              "placas AMD por precaução, onde Ligado pode aumentar o FPS. Não faz nada com drivers que não usam a "
              "memória do jogo diretamente."},
-            {"Keeps the graphics driver from crashing when a shader reads past the end of its data. Auto turns it off "
+            {N_("Keeps the graphics driver from crashing when a shader reads past the end of its data. Auto turns it off "
              "on AMD cards, whose driver crashes with it on.\n"
-             "CPU: none. GPU: none.",
+             "CPU: none. GPU: none."),
              "Evita que o driver de vídeo trave quando um shader lê além do fim dos seus dados. Auto desliga em "
              "placas AMD, cujo driver trava com isso ligado.\n"
              "CPU: nenhum. GPU: nenhum."},
-            {"Sends textures to the GPU while the game loads them, not when they first appear, so there is less "
+            {N_("Sends textures to the GPU while the game loads them, not when they first appear, so there is less "
              "stutter. Auto turns it on for every GPU.\n"
-             "Video memory: about 350 MB more.",
+             "Video memory: about 350 MB more."),
              "Envia as texturas para a GPU enquanto o jogo as carrega, e não quando aparecem pela primeira vez, então "
              "há menos engasgos. Auto liga em todas as GPUs.\n"
              "Memória de vídeo: cerca de 350 MB a mais."},
-            {"Builds the game's shaders while it starts, for less stutter in play. The first start, and the first after an "
+            {N_("Builds the game's shaders while it starts, for less stutter in play. The first start, and the first after an "
              "update or a new graphics driver, takes several minutes, later ones a second or two. Auto turns it off with AMD's own Vulkan driver, where it led to crashes in battles. On "
-             "also keeps them all in RAM on PCs with less than 24 GB, which takes about 2 GB more.",
+             "also keeps them all in RAM on PCs with less than 24 GB, which takes about 2 GB more."),
              "Monta os shaders do jogo enquanto ele inicia, para menos engasgos durante o jogo. O primeiro início, e o "
              "primeiro depois de uma atualização ou de um novo driver de vídeo, leva vários minutos; os seguintes, um "
              "ou dois segundos. Auto desliga com o driver Vulkan da própria AMD, onde levou a travamentos em batalhas. "
              "Ligado também os mantém na RAM em PCs com menos de 24 GB, o que ocupa cerca de 2 GB a mais."},
-            {"Checks only the parts of the game's memory that changed instead of comparing all of it, which saves CPU "
-             "time. Auto turns it on for every GPU.",
+            {N_("Checks only the parts of the game's memory that changed instead of comparing all of it, which saves CPU "
+             "time. Auto turns it on for every GPU."),
              "Verifica só as partes da memória do jogo que mudaram, em vez de comparar tudo, o que poupa a CPU. Auto "
              "liga em todas as GPUs."}};
         for (int i = 0; i < GPU_COMPAT_N; i++) {
@@ -2264,9 +2357,9 @@ static void tab_online(void) {
     if (live) snprintf(st, sizeof st, TR("Connected (%d)", "Conectado (%d)"), live);
     else if (failed) snprintf(st, sizeof st, "%s", TR("Didn't connect", "Não conectou"));
     else snprintf(st, sizeof st, "%s", pasted_at ? TR("Waiting for your friend", "Esperando o seu amigo") : "-");
-    const char *vpn_en = "Radmin VPN, ZeroTier or Hamachi work: both install the same one and join the same network. "
+    const char *vpn_en = N_("Radmin VPN, ZeroTier or Hamachi work: both install the same one and join the same network. "
                          "Link Play > Nearby Players then finds your friend as if you were in the same place, with no "
-                         "codes.";
+                         "codes.");
     const char *vpn_pt = "Radmin VPN, ZeroTier ou Hamachi servem: os dois instalam o mesmo e entram na mesma rede. O "
                          "Link Play > Nearby Players então acha o seu amigo como se vocês estivessem no mesmo lugar, "
                          "sem códigos.";
@@ -2969,6 +3062,16 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (!g_inited) init();
 #endif
     ImGui::SetCurrentContext(g_ctx);
+    if (g_fonts_zh != ui_zh_ready()) {  // Chinese picked or left on the start screen (back there after a reboot)
+        ImGui::GetIO().Fonts->Clear();
+        menu_fonts();
+#ifdef __APPLE__
+        ImGui_ImplMetal_DestroyFontsTexture();
+        ImGui_ImplMetal_CreateFontsTexture(dev);
+#else
+        vk_imgui_fonts_reload();
+#endif
+    }
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)tw, (float)th);
     io.DisplayFramebufferScale = ImVec2(1, 1);
