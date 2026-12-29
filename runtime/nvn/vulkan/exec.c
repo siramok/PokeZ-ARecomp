@@ -10511,6 +10511,7 @@ static void draw(CmdRec *r, bool indexed) {
                 (unsigned long long)xfb_size[0], (unsigned long long)xfb_addr[1], (unsigned long long)xfb_size[1],
                 (unsigned long long)xfb_addr[2], (unsigned long long)xfb_size[2]);
     }
+    for (; xfb_on && xw_more; xw_more &= xw_more - 1) draw_(r, indexed), xw_draw = __builtin_ctz(xw_more);  // (once for each of its memory pieces)
     draw_(r, indexed);
     for (; xfb_on && xw_more; xw_more &= xw_more - 1) xw_draw = __builtin_ctz(xw_more), draw_(r, indexed);
     if (nstore) store_end();
