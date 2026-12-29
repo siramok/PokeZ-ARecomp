@@ -207,6 +207,14 @@ void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy) {
 }
 uint64_t renderer_present_count(void);
 
+// The game's glyph caches with their letters at the window's resolution (runtime/hle/textsharp.c, LARECOMP_SHARP_TEXT)
+int renderer_text_scale(void) {
+    const char *e = getenv("LARECOMP_SHARP_TEXT");
+    int k = e ? atoi(e) : 0;
+    if (k == 1) k = (int)((g_vk.sc_extent.height + 1079) / 1080);  // (the game lays its text out for 1080 lines)
+    return k < 1 ? 1 : k > 4 ? 4 : k;
+}
+
 static bool tex_scalable(const NvnTexture *t) {
     static int off = -1;  // (per texture lookup: cached)
     if (off < 0) off = getenv("LARECOMP_NO_SCALE") != NULL;
@@ -314,7 +322,7 @@ bool renderer_texture_presented(NvnTexture *t) {
 
 void renderer_texture_scale(NvnTexture *t, float *sx, float *sy) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
-    if (b && (b->scalable || b->hd || b->shadow_k > 1)) { *sx = b->sx; *sy = b->sy; }
+    if (b && (b->scalable || b->hd || b->shadow_k > 1 || b->text_k > 1)) { *sx = b->sx; *sy = b->sy; }
     else { *sx = 1; *sy = 1; }
 }
 
@@ -394,6 +402,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         tw = (uint32_t)lroundf(tw * b->shadow_k); th = (uint32_t)lroundf(th * b->shadow_k);
         b->sx = b->sy = b->shadow_k;
     }
+    if (b->text_k > 1) tw *= b->text_k, th *= b->text_k, b->sx = b->sy = b->text_k;
     VkImageType type = VK_IMAGE_TYPE_2D;
     uint32_t layers = 1, depth = 1;
     switch (t->target) {
@@ -497,6 +506,12 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     if (r != VK_SUCCESS && b->shadow_k > 1) {  // (F1 > Shadow resolution raised with the video memory full: the game's own size)
         LOG("[vk] no memory for a shadow map of %ux%u (%d): drawn at the game's size\n", ci.extent.width, ci.extent.height, r);
         b->shadow_k = 1;
+        create_image(t, b);
+        return;
+    }
+    if (r != VK_SUCCESS && b->text_k > 1) {  // (text_upload: the game's letters)
+        LOG("[text] no memory for a glyph cache of %ux%u (%d): the game's size\n", ci.extent.width, ci.extent.height, r);
+        b->text_k = 1;
         create_image(t, b);
         return;
     }
@@ -1516,10 +1531,41 @@ void vk_tex_unpack_finish(void) {
 
 uint64_t prof_tex_checks, prof_tex_samples, prof_tex_full, prof_tex_full_bytes, prof_tex_dyn, prof_tex_watch_skips;
 uint64_t prof_tex_watch_written, prof_tex_watch_unknown, prof_tex_watch_gpu;  // (checks the page tracking couldn't skip: why)
+// A glyph cache's texture with its letters at k times the game's size (runtime/hle/textsharp.c): an image that much
+// larger, its changed cells copied from there. The game's own bitmap memory isn't looked at.
+int textsharp_scale_at(uint64_t addr, uint32_t w, uint32_t h);
+void textsharp_take(uint64_t addr, uint32_t w, uint32_t h, bool all, void (*put)(void *, int, int, int, int, const uint8_t *, int), void *ctx);
+static void text_put(void *ctx, int x, int y, int w, int h, const uint8_t *px, int row) {
+    TexBackend *b = ctx;
+    VkSpan s = vk_transient((uint64_t)w * (uint64_t)h, 16);
+    for (int i = 0; i < h; i++) memcpy((uint8_t *)s.ptr + (size_t)i * (size_t)w, px + (size_t)i * (size_t)row, (size_t)w);
+    VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = (uint32_t)w, .bufferImageHeight = (uint32_t)h,
+                            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageOffset = {x, y, 0},
+                            .imageExtent = {(uint32_t)w, (uint32_t)h, 1}};
+    rec_CmdCopyBufferToImage(vk_upload_cmd(), s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+}
+static bool text_upload(NvnTexture *t, TexBackend *b) {
+    if (!(t->flags & 0x10) || t->format != 1) return false;  // (linear, R8)
+    int k = textsharp_scale_at(t->addr, t->width, t->height);
+    if (k < 2 || b->text_k == 1) return false;
+    bool fresh = b->text_k != k;
+    if (fresh) {
+        destroy_image(b);
+        b->text_k = (uint8_t)k;
+        create_image(t, b);
+        if (b->text_k == 1) { b->uploaded = false; return false; }
+        LOG("[text] glyph cache texture %llx: %ux%u\n", (unsigned long long)t->addr, b->width, b->height);
+    }
+    textsharp_take(t->addr, t->width, t->height, fresh, text_put, b);
+    b->uploaded = b->dynamic = true;
+    return true;
+}
+
 static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (!t->addr || t->target == 10) return;
     uint64_t frame = vk_frame_counter();
     if (b->uploaded && b->checked_frame == frame) return;
+    if (text_upload(t, b)) { b->checked_frame = frame; return; }
     // (a prefetched one: checked at its first use after that frame, not 1 frame in 8 - the game may have written its
     // data after registering it - and a change found then doesn't make it dynamic)
     if (b->uploaded && !b->dynamic && !b->prefetched && ((frame + ((uintptr_t)b >> 6)) & 7)) return;

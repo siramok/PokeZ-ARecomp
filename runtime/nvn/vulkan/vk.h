@@ -246,6 +246,7 @@ typedef struct TexBackend {
     struct NvnTexture *owner;  // the texture it belongs to (the live list holds backends, not textures: #70)
     bool hd;  // replaced by an HD texture pack's image (textures.c): sx / sy = its size over the game's
     uint8_t shadow_of;  // the Shadow resolution shadow_k was taken for (textures.c tex_backend: another one, made anew)
+    uint8_t text_k;  // a glyph cache's texture with its letters at text_k times the game's size (textures.c text_upload): 0 as is, 1 no memory for it
     float shadow_k;  // a shadow map drawn at shadow_k times the game's size (textures.c tex_shadow_scale): 0 / 1 = as is
     // (g_vk.lean_usage) the only formats views of this image may have: nview_fmt 0 = any compatible one
     VkFormat view_fmt[2];
