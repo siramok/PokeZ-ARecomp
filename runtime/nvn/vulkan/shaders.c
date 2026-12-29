@@ -642,21 +642,19 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float l = length(b), c = dot(b, u) / max(l, 1e-4);\n" \
                "  return clamp(l - d + 1.0, 0.0, 1.0) * clamp(2.0 * l, 0.0, 1.0) * c * c;\n" \
                "}\n" \
-               "vec3 longest(vec2 p) {\n"  /* blended between tiles: no borders; -v is the same blur as v. z: the largest step around */ \
+               "vec2 longest(vec2 p) {\n"  /* blended between tiles: no borders; -v is the same blur as v. */ \
                "  vec2 t = (p * pc.to.xy + pc.to.zw) / pc.sz.z - 0.5, f = fract(t), r = vec2(0.0), m = vec2(0.0);\n" \
                "  ivec2 hi = (ivec2(pc.lim.xy) - 1) / int(pc.sz.z);\n" \
-               "  vec3 v[4];\n" \
+               "  vec2 v[4];\n" \
                "  for (int i = 0; i < 4; i++) {\n" \
-               "    v[i] = texelFetch(til, clamp(ivec2(floor(t)) + ivec2(i & 1, i >> 1), ivec2(0), hi), 0).xyz;\n" \
-               "    if (dot(v[i].xy, v[i].xy) > dot(r, r)) r = v[i].xy;\n" \
+               "    v[i] = texelFetch(til, clamp(ivec2(floor(t)) + ivec2(i & 1, i >> 1), ivec2(0), hi), 0).xy;\n" \
+               "    if (dot(v[i], v[i]) > dot(r, r)) r = v[i];\n" \
                "  }\n" \
-               "  float edge = 0.0;\n" \
                "  for (int i = 0; i < 4; i++) {\n" \
-               "    vec2 g = mix(1.0 - f, f, vec2(i & 1, i >> 1)), w = dot(v[i].xy, r) < 0.0 ? -v[i].xy : v[i].xy;\n" \
+               "    vec2 g = mix(1.0 - f, f, vec2(i & 1, i >> 1)), w = dot(v[i], r) < 0.0 ? -v[i] : v[i];\n" \
                "    m += w * g.x * g.y;\n" \
-               "    edge = max(edge, v[i].z);\n" \
                "  }\n" \
-               "  return vec3(m, edge);\n" \
+               "  return m;\n" \
                "}\n" \
                "bool alike(vec2 p) {\n"  /* nothing near moves apart from what is next to it: the same four tiles' z, in one read */ \
                "  vec2 t = (p * pc.to.xy + pc.to.zw) / pc.sz.z, n = floor((pc.lim.xy - 1.0) / pc.sz.z) + 1.0;\n" \
@@ -669,13 +667,13 @@ static const char *builtin_src(const char *name, int *stage) {
                "  vec2 p = gl_FragCoord.xy;\n"
                "  bool plain = alike(p);\n"
                "  vec4 c = at(p);\n"
-               "  vec3 m = plain ? c.xyz : longest(p);\n"
+               "  vec2 m = plain ? c.xy : longest(p);\n"
                "  float lm = max(abs(m.x), abs(m.y));\n"
-               "  if (lm < (plain ? 0.25 : 0.5)) discard;\n"
+               "  if (lm < 0.5) discard;\n"
                "  vec4 pic = textureLod(col, p * pc.sz.xy, 0.0);\n"
                "  float wide = max(lm / (2.0 * pc.sz.w), 1.0), l = lm / wide, j = (fract(ign(p) + pc.prm.y) - 0.5) * pc.prm.x * 2.0 * (wide - 1.0);\n"
                "  int n = int(ceil(l * 0.5 - 0.25));\n"
-               "  vec2 u = m.xy / lm;\n"
+               "  vec2 u = m / lm;\n"
                "  vec3 cc = pic.rgb * pic.rgb, sum = cc;\n"
                "  float all = 1.0;\n"
                "  if (plain) {\n"
@@ -690,7 +688,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "  }\n"
                "  if (dot(c.xy, u) < 0.0) c.xy = -c.xy;\n"
                "  float lc = length(c.xy), lu = length(u), moved = 0.0;\n"
-               "  bool own = lc >= 0.25, same = own && distance(c.xy, m.xy) < 0.5;\n"
+               "  bool own = lc >= 0.25, same = own && distance(c.xy, m) < 0.5;\n"
                "  vec2 um = u / lu, uc = c.xy / max(lc, 1e-4);\n"
                "  all += c.w * pc.prm.z * 2.0 * l;\n"
                "  sum *= all;\n"
@@ -718,9 +716,9 @@ static const char *builtin_src(const char *name, int *stage) {
         return "#version 450\n" MBLUR_COMMON
                "void main() {\n"
                "  vec2 p = gl_FragCoord.xy;\n"
-               "  vec3 m = longest(p);\n"
+               "  vec2 m = longest(p);\n"
                "  vec4 c = at(p), pic = textureLod(col, p * pc.sz.xy, 0.0);\n"
-               "  vec2 v = pc.prm.w < 1.5 ? m.xy : c.xy;\n"
+               "  vec2 v = pc.prm.w < 1.5 ? m : c.xy;\n"
                "  vec3 s = vec3(length(v), abs(v)) * pc.to.x * vec3(0.05);\n"
                "  if (pc.prm.w > 2.5) s = vec3(pc.prm.w > 3.5 ? float(!alike(p)) : c.w, 0.0, 0.0);\n"
                "  o = vec4(mix(pic.rgb, s, 0.7), pic.a);\n"
