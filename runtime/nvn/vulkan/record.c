@@ -78,6 +78,7 @@ static pthread_t rec_thread;
 static bool prof;
 static void bar_frame(void);
 static RecStats st_t;             // T's counters
+uint64_t g_rec_wk;
 static _Atomic uint64_t r_busy_ns, r_wakeups, r_submit_ns, r_set_allocs, r_set_calls, r_pipe_waits, r_pipe_wait_ns, r_dropped;
 static _Atomic uint64_t r_sets_fresh, r_pool_resets, r_pool_reset_ns;  // (R, or T without the recorder) pools: sets new, resets
 static _Atomic uint64_t a_seq_waits, a_seq_wait_ns, a_present_waits, a_present_wait_ns;  // (waits from any thread)
@@ -168,7 +169,8 @@ static void *push(PktFn fn, size_t args, size_t extra) {
     return h + 1;
 }
 static void commit(void) {
-    if (wpos - published >= PUBLISH_EVERY) publish_to(held ? held_at : wpos);
+    extern unsigned g_rec_every;
+    if (wpos - published >= g_rec_every) publish_to(held ? held_at : wpos);
 }
 // (the arrays of a packet: after its arguments, 16-aligned)
 #define AL16(n) (((n) + 15) & ~(size_t)15)
@@ -188,7 +190,7 @@ static void *run(void *arg) {
             while ((h = atomic_load_explicit(&head, memory_order_seq_cst)) == t) pthread_cond_wait(&cv_work, &mu);
             atomic_store_explicit(&asleep, 0, memory_order_relaxed);
             pthread_mutex_unlock(&mu);
-            ADD(r_wakeups, 1);
+            ADD(r_wakeups, 1); __atomic_fetch_add(&g_rec_wk, 1, __ATOMIC_RELAXED);
         }
         uint64_t t0 = prof ? NOW() : 0;
         while (t != h) {

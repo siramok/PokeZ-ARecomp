@@ -190,7 +190,35 @@ static uint64_t pace_scene(void) {
     return h ? h : 1;
 }
 
+unsigned g_rec_every = 4096;
+extern uint64_t g_rec_wk;
+static int cmpf(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
+static void alt_frame(void) {
+    enum { N = 7, PH = 2000 }; static const unsigned v[N] = {4 << 10, 64 << 10, 16 << 10, 256 << 10, 32 << 10, 1u << 30, 128 << 10};
+    static int on = -1, last = -1, skip, rounds; static uint64_t t0, start, ph0, wk0; static float *ft[N]; static int c[N]; static double sum[N], watt[N], wk[N], secs[N]; static int nw[N];
+    if (on < 0) on = getenv("RECS") != NULL;
+    if (!on) return;
+    uint64_t now = plat_now_ns(); if (!start) start = now;
+    double dt = (double)(now - t0) / 1e6; t0 = now;
+    bool rec = now - start > 24000000000ull;
+    int m = (int)(now / (PH * 1000000ull) % N);
+    if (m != last) {
+        if (last >= 0 && rec && ph0) {
+            FILE *f = fopen("/sys/class/hwmon/hwmon6/power1_average", "r"); long w = 0; if (f) { if (fscanf(f, "%ld", &w) != 1) w = 0; fclose(f); }
+            watt[last] += w / 1e6, nw[last]++, wk[last] += (double)(__atomic_load_n(&g_rec_wk, __ATOMIC_RELAXED) - wk0), secs[last] += (double)(now - ph0) / 1e9;
+        }
+        last = m, skip = 6, g_rec_every = v[m], ph0 = rec ? now : 0, wk0 = __atomic_load_n(&g_rec_wk, __ATOMIC_RELAXED);
+        if (m == 0 && rec && ++rounds % 2 == 0) for (int i = 0; i < N; i++) if (c[i] && nw[i]) {
+            float *q = malloc(sizeof *q * (size_t)c[i]); memcpy(q, ft[i], sizeof *q * (size_t)c[i]); qsort(q, (size_t)c[i], sizeof *q, cmpf);
+            LOG("[recs] %7u KB: %.2f ms, 99%% %.2f, %.0f wake-ups/s, %.2f W (%d frames)\n", v[i] >> 10, sum[i] / c[i], q[(int)(c[i] * .99)], wk[i] / secs[i], watt[i] / nw[i], c[i]); free(q); }
+    }
+    if (skip) { skip--; return; }
+    if (!rec || dt > 100) return;
+    if (!ft[m]) ft[m] = malloc(sizeof(float) * 40000);
+    if (c[m] < 40000) ft[m][c[m]++] = (float)dt, sum[m] += dt;
+}
 void pace_frame(void) {
+    alt_frame();
     spike_test();
     static int on = -1;
     if (on < 0) { const char *e = getenv("LARECOMP_PACE"); on = !e || atoi(e) != 0; }
