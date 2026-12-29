@@ -661,7 +661,8 @@ static void put_back(void) {
 
 void settings_video_game(bool any_rate) {
     const bool set = g_pc.gpu != NULL, wait = set && g_settings.video_wait;
-    // (the Steam Deck's preset: its distances and frame limit go by the version. All of it is still set, or it stays as it is)
+    // (the Steam Deck's preset: its distances, models and frame limit go by the version. All of it is still set, or it
+    // stays as it is)
     const bool deck = g_video_rec.profile == VPROF_DECK && !g_taken.rec.known;
     bool back = false;
     if (deck && wait && !any_rate) g_game_202 = true, back = settings_deck_matches();  // (as it was applied: compared with that)
@@ -834,8 +835,8 @@ void settings_load(void) {
         for (size_t i = 0; i < sizeof video_keys / sizeof *video_keys; i++) if (!strcmp(key, video_keys[i])) video_set = true;
         // (a Steam Deck's sets these too: deck_values)
         static const char *const deck_keys[] = {"present_mode", "frame_generation", "full_detail_models", "shadow_resolution",
-            "shadow_sharpness", "soft_shadows", "contact_shadows", "ambient_occlusion", "indirect_light", "water_reflections",
-            "water_reflection_method", "water_depth", "water_caustics", "draw_distance", "appear_distance", "loading_distance",
+            "shadow_sharpness", "soft_shadows", "contact_shadows", "ambient_occlusion", "ambient_occlusion_range", "indirect_light",
+            "water_reflections", "water_reflection_method", "water_depth", "water_caustics", "draw_distance", "appear_distance", "loading_distance",
             "people_limit"};
         for (size_t i = 0; i < sizeof deck_keys / sizeof *deck_keys; i++)
             if (!strcmp(key, deck_keys[i]) && settings_deck_model()) video_set = true;
@@ -1379,13 +1380,14 @@ static int deck_kind(void) {
 }
 bool settings_deck_model(void) { return deck_kind() != DECK_NO; }
 
-// Measured on a Steam Deck OLED: native resolution at 45 fps. In a busy park and beside its water basin, the camera turning,
-// it holds but for a second now and then (43.6 at the least), and is 49 to 54 fps without the limit. A fight beside a canal is
-// the tight one: 45 on average, but one of three went down to 43 for seconds at a time. Medium ambient occlusion, the water's
-// depth and light patterns and the 1.5x Draw distance are in that; ambient occlusion costs the most of them. FSR's softer
-// picture gains nothing where the CPU is the limit. People and Pokémon appear from twice as far, no more of them at once than
-// the game's own 20 (hle/characters.c). The speed went up since: with a limit of 60 the slowest
-// seconds make 51 to 55 fps, so 45 is the one it holds (the LCD model: 40, deck_rate).
+// Measured on a Steam Deck OLED: native resolution at 45 fps, the camera turning. A busy park, its paths and a wild
+// zone hold it, and without the limit their slowest seconds still make 46. A fight beside a canal is the tight one: 45
+// on average, with a few seconds at 42 to 44 while the GPU is at its power limit (such seconds were there without the
+// three below as well). What each costs, standing in the park, in ms a frame of the 22.2: Wide ambient occlusion 0.6,
+// soft shadows 0.3, full-detail models nothing that shows. Left out, more than there is room for: Medium indirect light
+// 0.9, shadows at 3x 0.5 and at 4x 1.3, 30 people instead of the game's own 20 1.3, and more while they move
+// (hle/characters.c). FSR's softer picture gains nothing where the CPU is the limit. People and Pokémon appear from
+// twice as far. The LCD model: 40 (deck_rate).
 // fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get 30.
 static void deck_values(Settings *s) {
     s->res_mode = RES_MATCH, s->res_w = s->res_h = 0;
@@ -1395,9 +1397,9 @@ static void deck_values(Settings *s) {
     s->fps60 = s->fps60_lock = false, s->fps_target = deck_rate(deck_kind());
     // (Fast, the default everywhere: On slows the game with the desktop)
     s->vsync = VSYNC_FAST, s->frame_generation = 0;
-    s->aniso16 = true, s->full_detail = false;
-    s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = false, s->contact_shadows = true;
-    s->gtao = 2, s->ssgi = 0;
+    s->aniso16 = true, s->full_detail = g_game_202;  // (before 2.0.2 it goes through changed game files as well)
+    s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = true, s->contact_shadows = true;
+    s->gtao = 2, s->gtao_range = 1, s->ssgi = 0;
     s->water_ssr = true, s->water_mode = 0, s->water_depth = s->water_caustics = true;
     // (longer distances were never checked before 2.0.2, where they go through changed game files)
     s->draw_dist = g_game_202 ? 150 : 100, s->appear_dist = g_game_202 ? 200 : 100, s->load_dist = 100;
@@ -1444,7 +1446,7 @@ void settings_deck_leave(void) {
         if (b->upscaler == UPSCALE_DLSS) s->upscaler = b->upscaler;  // (else it wasn't replaced: a filter chosen since stays)
         s->fps60 = b->fps60, s->fps60_lock = b->fps60_lock, s->fps_target = b->fps_target;
         s->vsync = b->vsync, s->frame_generation = b->frame_generation;
-        s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode;
+        s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode, s->gtao_range = b->gtao_range;
         g_taken = g_deck_taken;
         if (s->aspect != b->aspect) {  // (Aspect ratio changed meanwhile: that size takes the new shape as well)
             const int aspect = s->aspect;
