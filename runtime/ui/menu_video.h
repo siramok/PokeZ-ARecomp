@@ -464,7 +464,7 @@ static void row_view_distance(bool in_game, bool la) {
 }
 
 // What the preset sets, in this order. Resolution, upscaling, the frame rate, the textures, Depth of field, Bloom and the
-// looks of taste (Vivid water, Sharpening) are the player's own: it leaves them alone.
+// looks of taste (Vivid water, Detailed clouds, Sharpening) are the player's own: it leaves them alone.
 struct VideoPreset { int shadows, soft, contact, ao, gi, reflections, depth, caustics, view, detail, people; };
 static const VideoPreset k_presets[] = {
     {1, 0, 0, 0, 0, 0, 0, 0, 100, 0, 20},  // Original: as on the Switch
