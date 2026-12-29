@@ -1704,6 +1704,12 @@ static void image_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, V
 typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary, based; uint64_t id; } Frame;
 static Frame cur_frame;
 
+// (../limited.c) waits for a window image and in the present so far. With frame generation its own thread presents, and
+// waits there by plan
+uint64_t vk_shown_wait_ns(void) {
+    return __atomic_load_n(&g_vk_frame_waits[1], __ATOMIC_RELAXED) + (vk_fg_n() > 1 ? 0 : __atomic_load_n(&g_vk_frame_waits[2], __ATOMIC_RELAXED));
+}
+void vk_gpu_ids(uint32_t *vendor, uint32_t *device) { *vendor = g_vk.props.vendorID, *device = g_vk.props.deviceID; }
 static VkResult acquire_image(void) {
     VkResult r;
     if (vk_fg_n() <= 1) {
@@ -2865,7 +2871,6 @@ static bool dx12_no_files;  // (DirectX 12 chosen at the start, its files not th
 // F1 > Graphics API. 1: DirectX 12 runs; -1: chosen at the start, but its files weren't there; 0: Vulkan
 int vk_dx12_state(void) { return g_vk.dozen ? 1 : dx12_no_files ? -1 : 0; }
 #endif
-
 
 // The size in pixels and the refresh rate of the display that the window is on (left alone: not known)
 static void display_size(int *w, int *h, int *hz) {

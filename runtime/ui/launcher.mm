@@ -45,6 +45,7 @@ extern "C" {
 #include "update_marker.h"
 #include "romfs_build.h"
 #include "settings.h"
+#include "../nvn/vulkan/xess_rules.h"
 #include "input_bind.h"
 #include "xbox_attack_layout.h"
 #include "services/mod_layout.h"
@@ -428,6 +429,11 @@ static std::string game_version(const std::string &root) {
     uint8_t id[8];
     const char *v = read_build_id(root + "/exefs/main", id) ? build_version(id) : NULL;
     return v ? v : "?";
+}
+
+extern "C" bool launcher_game_la(void) {  // (menu.mm. Its main program reads as a "1.0.0" too)
+    uint8_t id[8];
+    return !g_root.empty() && read_build_id(g_root + "/exefs/main", id) && !memcmp(id, BUILD_ID, 8);
 }
 
 // (runtime/codemods.c: the code mods turned on whose libraries aren't built yet, and building them)

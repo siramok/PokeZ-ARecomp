@@ -65,7 +65,9 @@ static void script_frame(void) {
         const std::string name = arg.substr(0, sp2);
         static const struct { const char *name; ImGuiKey key; } keys[] = {
             {"down", ImGuiKey_DownArrow}, {"up", ImGuiKey_UpArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
-            {"enter", ImGuiKey_Enter}, {"esc", ImGuiKey_Escape}};
+            {"enter", ImGuiKey_Enter}, {"esc", ImGuiKey_Escape}, {"pagedown", ImGuiKey_PageDown},
+            {"end", ImGuiKey_End}, {"confirm", ImGuiKey_GamepadFaceDown}};
+        if (name == "confirm") ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_HasGamepad;
         for (auto &k : keys) if (name == k.name) ImGui::GetIO().AddKeyEvent(down = k.key, true);
     } else if (cmd == "shot") g_script_shot = arg;
     else if (cmd == "play") g_script_play = true;

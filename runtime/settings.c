@@ -74,7 +74,7 @@ Settings g_settings = {
     .rumble_strength = 100,
     .controller_light = true,
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
-    .show_fps = false,
+    .show_fps = 0,
     .mystery_gift = false,  // (F1 > Online > Mystery Gift: on, the game sees a connection and the gift list is fetched)
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
     .background_fps = -1,
@@ -801,7 +801,6 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) { g_settings_fresh = true; settings_env_overrides(); return; }
     char line[1200];
-    bool opmode_key = false;  // (operation_mode_reset)
     // (the `render` line counts only beside the `resolution` it was written with: one changed by hand, by a script or by an
     // older version wins)
     char word[16] = "", with[16] = "", size[32] = "", scale[16] = "";
@@ -811,8 +810,7 @@ void settings_load(void) {
     int out = RES_MATCH;   // (output_resolution)
     char out_word[16] = "";
     bool people_key = false;  // (people_limit)
-    bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false, play_key = false;
-    bool hud_key = false;  // (hud_width_reset)
+    bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false, play_key = false, opmode_key = false, hud_key = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -859,7 +857,7 @@ void settings_load(void) {
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
-        else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
+        else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) < 0 || atoi(val) > 2 ? 0 : atoi(val);
         else if (!strcmp(key, "mystery_gift")) g_settings.mystery_gift = atoi(val) != 0;
         else if (!strcmp(key, "content_stones")) g_settings.content_stones = atoi(val) != 0;
         else if (!strcmp(key, "content_trade")) g_settings.content_trade = atoi(val) != 0;
@@ -894,6 +892,7 @@ void settings_load(void) {
         else if (!strcmp(key, "aniso16")) g_settings.aniso16 = atoi(val) != 0;
         else if (!strcmp(key, "depth_of_field")) g_settings.dof = atoi(val) != 0;
         else if (!strcmp(key, "bloom")) g_settings.bloom = atoi(val) != 0;
+        else if (!strcmp(key, "motion_blur")) { int v = atoi(val); g_settings.motion_blur = v < 0 ? 0 : v > 3 ? 3 : v; }
         else if (!strcmp(key, "field_of_view")) g_settings.fov = atoi(val);
         else if (!strcmp(key, "operation_mode")) g_settings.opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
         else if (!strcmp(key, "operation_mode_reset")) opmode_key = true;
@@ -1155,6 +1154,7 @@ void settings_save(void) {
     fprintf(f, "people_limit = %d\n", g_settings.people_limit);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
     fprintf(f, "depth_of_field = %d\nbloom = %d\nfield_of_view = %d\n", g_settings.dof, g_settings.bloom, g_settings.fov);
+    fprintf(f, "motion_blur = %d\n", g_settings.motion_blur);
     fprintf(f, "hdr = %d\n", g_settings.hdr);
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper_white_nits = %d\n", g_settings.hdr_paper);

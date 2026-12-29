@@ -7,12 +7,12 @@
 
 #define POPIN_RULES 2  // (cache/popin: tools/za/pop_in.py REVISION)
 #define FOV_GAME 66  // (40 degrees up and down)
-enum { VSYNC_FAST, VSYNC_ON, VSYNC_OFF };  // (mailbox, fifo, immediate presents; Fast is the default)
 #define HUD_WIDTH_AUTO (-1)
 // What F1 > HUD width comes to for a picture this wide against 16:9: Auto is all the way out when taller, else none
 static inline int hud_width_for(int setting, float wide) {
     return setting != HUD_WIDTH_AUTO ? setting : wide < 0.99f ? 100 : 0;
 }
+enum { VSYNC_FAST, VSYNC_ON, VSYNC_OFF };  // (mailbox, fifo, immediate presents; Fast is the default)
 enum { ASPECT_AUTO = 0, ASPECT_ORIGINAL = 1, ASPECT_4_3 = 2, ASPECT_16_10 = 3, ASPECT_21_9 = 4 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13,
        RES_PCT = 14 /* render_pct */ };
@@ -99,7 +99,7 @@ typedef struct {
     float volume;        // master volume, 1 = 100%
     bool reverb;         // room reverb effect
     bool movie_audio;
-    bool show_fps;
+    int show_fps;  // 0 off, 1 the frame rate, 2 and what limits it (nvn/limited.c)
     bool mystery_gift;   // Pokémon Z-A: Mystery Gift from mystery_gift/ (bcat.c; nifm reports a connection: misc.c)
     bool fps60;  // Pokémon Z-A: its frame clock at 1/60 s per frame (runtime/hle/framepace.c)
     bool dof, bloom;  // Pokémon Z-A 2.0.2: the game's depth of field and bloom (false: off, runtime/hle/effects.c). At once
@@ -119,6 +119,7 @@ typedef struct {
     int gtao_strength;   // its strength, percent (25-100; 100 the default look)
     int ssgi;            // indirect light (screen-space GI): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c ssgi_apply)
     int ssgi_strength;   // its strength, percent (50-300; 100 one physical bounce)
+    int motion_blur;     // motion blur: 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c mblur_ms)
     bool detailed_clouds;  // the clouds with finer detail than the game's textures of them have (vulkan/exec.c sky_twin)
     bool contact_shadows;  // contact shadows: small sun shadows where things touch (vulkan/exec.c contact_before_lighting)
     bool water_ssr;      // water reflections (vulkan/exec.c water_apply)
@@ -306,7 +307,7 @@ void settings_video_apply_recommended(void);  // the recommended values into g_s
 void settings_aspect_set(int aspect);
 VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 // ... and what comes of it, with the saved size and quality where Dynamic moves them. dlss: DLSS runs, or starts with the
-// game (else FSR or XeSS behind it does, if there is one); fsr: that one isn't off after errors
+// game (else FSR behind it does, if there is one); fsr: FSR isn't off after errors
 VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
 bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in full screen, not the words)
 bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
@@ -344,7 +345,7 @@ bool settings_native(int *w, int *h);  // Native on this display (false: not kno
 bool settings_aspect_offered(int aspect);
 // ... the row's ratios (ASPECT_*, in its order), the one in use among them however it got there; returns how many
 int settings_aspect_rows(int out[5], int *cur);
-// FSR or XeSS drawing smaller than the picture is what the settings ask for
+// DLSS, or FSR / XeSS drawing smaller, is what the settings ask for
 bool settings_temporal_upscaling(void);
 // Once, as soon as it is known whether DLSS runs (nvn/vulkan/device.c): an older file with DLSS chosen gets its one size
 void settings_dlss_known(bool runs);
