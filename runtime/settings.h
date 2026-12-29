@@ -76,7 +76,7 @@ typedef struct {
     float volume;        // master volume, 1 = 100%
     bool reverb;         // room reverb effect
     bool movie_audio;
-    bool show_fps;
+    int show_fps;  // 0 off, 1 the frame rate, 2 and what limits it (nvn/limited.c)
     bool mystery_gift;   // Pokémon Z-A: Mystery Gift from mystery_gift/ (bcat.c; nifm reports a connection: misc.c)
     bool fps60;  // Pokémon Z-A: its frame clock at 1/60 s per frame (runtime/hle/framepace.c)
     bool dof, bloom;  // Pokémon Z-A 2.0.2: the game's depth of field and bloom (false: off, runtime/hle/effects.c). At once

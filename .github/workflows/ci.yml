@@ -90,6 +90,8 @@ jobs:
         run: DEPS="$HOME/sdl3" python3 tools/test_data_move.py
       - name: Dynamic resolution controller (simulated GPU)
         run: python3 tools/test_dynres.py
+      - name: The FPS counter's "Limited by" line
+        run: clang -std=gnu11 -O1 -pthread -Iruntime tools/test_limited.c -o build/test-limited -lm && build/test-limited
       - name: Frame pacing (simulated frames, hitches and slow machines)
         run: python3 tools/test_pace.py
       - name: Constant game speed (channel ticks below 60 fps, no per-frame mode without the hook)
