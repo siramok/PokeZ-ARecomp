@@ -1099,9 +1099,11 @@ static const char *builtin_src(const char *name, int *stage) {
         return src ? src : (src = view_shader(body));
     }
     // ---- the wide ambient occlusion (exec.c gtao_wide): gtao_v.frag's reach made longer, with ssgi_n.frag's bits. t0 the
-    // scene depth, t1 the G-buffer's normals, t2 the half-size depth, t3 its smaller copies (from column z.w on). m: the reach
-    // (metres), the widest it gets on screen (a share of the width; < 0: no normals in t1), slices, steps; n: the noise pattern,
-    // how thick things are taken to be (metres, and more the farther they are: the steps get wider too), how much far things
+    // scene depth, t1 the G-buffer's normals, t2 the half-size depth, t3 its smaller copies. m: the reach (metres), the
+    // widest it gets on screen (a share of the width; < 0: no normals in t1), steps + 100 x slices (+ 1000: t3 holds the copies
+    // alone, else beside the half-size depth), how steeply the closest things must rise over the surface to count (a sine);
+    // z.w: how far from the camera only what is close is left (metres), for the haze's and the sunlit far houses' sake; n: the
+    // noise pattern, how thick things are taken to be (metres, and more the farther they are: the steps get wider too), how much far things
     // count, how much close ones do. A slice's half circle is cut into 32 parts that each take in as much of the light a matt
     // surface gets (GTAO's integral, Jimenez 2016). What a step finds shuts those between its front and its back
     // (Therrien, Levesque, Gilet 2023): light still comes in behind a railing or a leaf.
@@ -1136,15 +1138,15 @@ static const char *builtin_src(const char *name, int *stage) {
             "    N = normalize(cross(dy, dx));\n"
             "    if (dot(N, V) < 0.0) N = -N;\n"
             "  }\n"
-            "  float reach = pc.m.x, r2 = reach * reach, eps = 4e-6 * w;\n"
+            "  float gone = smoothstep(0.5, 1.0, w / pc.z.w), reach = mix(pc.m.x, min(pc.m.x, 2.0), gone), r2 = reach * reach, eps = 4e-6 * w;\n"
             "  vec2 px = reach / (w * vec2(pc.x.w, pc.y.w) * pc.sz.xy) * pc.sz.zw;\n"  // (the reach in half-size texels)
             "  if (px.x < 1.0) return;\n"
             "  px *= min(1.0, abs(pc.m.y) * pc.sz.z / px.x);\n"
             "  float n0 = ign(gl_FragCoord.xy + pc.n.x * 5.588238), n1 = ign(gl_FragCoord.yx * 1.37 + 17.0 + pc.n.x * 3.1);\n"
-            "  int SLICES = int(pc.m.z), STEPS = int(pc.m.w);\n"
+            "  int way = int(pc.m.z), STEPS = way % 100, SLICES = way / 100 % 10;\n"
             "  vec2 from = at / pc.sz.xy * pc.sz.zw, end = pc.sz.zw * 2.0 - 1.5;\n"
             "  ivec2 top = ivec2(pc.sz.zw) - 1;\n"
-            "  int wide = int(pc.z.w), h1 = pyr_size(1).y, h2 = h1 + pyr_size(2).y;\n"
+            "  int wide = way >= 1000 ? 0 : int(pc.sz.z), h1 = pyr_size(1).y, h2 = h1 + pyr_size(2).y;\n"
             "  float vis = 0.0, all = 0.0;\n"
             "  vec3 bent = N * 0.02;\n"
             "  for (int s = 0; s < SLICES; s++) {\n"
@@ -1171,8 +1173,9 @@ static const char *builtin_src(const char *name, int *stage) {
             "        vec3 dq = vec3(min(vec2(q) * cell + mid, end) * vec2(pc.x.w, pc.y.w) + pc.ray.xy, 1.0) * view_w(sd) - P;\n"
             "        float l2 = dot(dq, dq), l = sqrt(l2);\n"
             // (the surface itself shuts nothing. A tap lies a little beside its slice: seen at a flat angle, open ground
-            // would find itself in its way)
-            "        if (l2 > r2 || dot(dq, N) < 0.08 * l + eps) continue;\n"
+            // would find itself in its way. Close by it has to rise more: a rounded thing's normals lean away from the flat
+            // polygons it is made of, whose edges would show)
+            "        if (l2 > r2 || dot(dq, N) < mix(pc.m.w, min(pc.m.w, 0.08), smoothstep(0.0, 0.3, l)) * l + eps) continue;\n"
             "        float v = dot(dq, V), thick = pc.n.y * (1.0 + 1.4 * l), vb = v - thick;\n"
             "        vec2 c = vec2(v, vb) * inversesqrt(vec2(l2, max(l2 - thick * (v + vb), 1e-9))), si = side * sqrt(max(1.0 - c * c, 0.0));\n"
             "        bvec2 under = lessThan(c * cosN + si * sinN, vec2(0.0));\n"
@@ -1184,7 +1187,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "        covered |= m;\n"
             "        if (fresh == 0u) continue;\n"
             // (what is close - a belly over the ground, a foot - counts most; what is far gently, and less towards the end)
-            "        float much = float(bitCount(fresh)) / 32.0 * mix(pc.n.w, pc.n.z, smoothstep(0.4, 2.0, l)) * (1.0 - smoothstep(0.7, 1.0, l / reach));\n"
+            "        float much = float(bitCount(fresh)) / 32.0 * mix(pc.n.w, pc.n.z * (1.0 - gone), smoothstep(0.4, 2.0, l)) * (1.0 - smoothstep(0.7, 1.0, l / reach));\n"
             "        shut += much;\n"
             "        lost += much * normalize(vec2(c.x, si.x) + (under.y ? side * vec2(-sinN, cosN) : vec2(c.y, si.y)) + 1e-6);\n"
             "      }\n"
@@ -1204,7 +1207,8 @@ static const char *builtin_src(const char *name, int *stage) {
     }
     // gtao_vblur.frag for it: t0 the raw AO, t1 the half-size depth, t2 the G-buffer's normals. What counts is how far a
     // neighbour's point lies from the plane of the pixel's own surface, in half-size texels there: a railing and the
-    // wall close behind it, a leg and the ground stay apart, slanted ground stays one
+    // wall close behind it, a leg and the ground stay apart, slanted ground stays one. (0.6 % of the distance at least:
+    // else each leaf would keep its own noise)
     if (!strcmp(name, "gtao_wblur.frag")) {
         *stage = STAGE_FRAGMENT;
         static char *src;
@@ -1218,7 +1222,7 @@ static const char *builtin_src(const char *name, int *stage) {
             "  n_ /= max(length(n_), 1e-6);\n"
             "  vec3 N = vec3(dot(n_, pc.x.xyz), dot(n_, pc.y.xyz), dot(n_, pc.z.xyz));\n"
             "  if (dot(N, V) < 0.02) N = V;\n"  // (none, or one that faces away)
-            "  float w = view_w(texelFetch(t1, ip, 0).r), own = dot(ray, N) * w, lim = -1.0 / (2.0 * pc.x.w * w + 0.002);\n"
+            "  float w = view_w(texelFetch(t1, ip, 0).r), own = dot(ray, N) * w, lim = -1.0 / (max(2.0 * pc.x.w, 0.006) * w + 0.002);\n"
             "  vec4 sum = texelFetch(t0, ip, 0);\n"
             "  float n = 1.0;\n"
             "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
@@ -1233,8 +1237,68 @@ static const char *builtin_src(const char *name, int *stage) {
             "}\n";
         return src ? src : (src = view_shader(body));
     }
+    // gtao_fin.frag for the wide one: neighbours count as in gtao_wblur.frag. t4 the G-buffer's normals; z.w and n.w, sz.zw: the
+    // camera's x and y axes in the world (axis_fold; the half size is worked out from sz.xy here), m.w's sign: the side its
+    // z axis is on. The old value's bounds are still those of all around: over leaves few neighbours count, and it is there
+    // that the frames have to be averaged
+    if (!strcmp(name, "gtao_wfin.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "layout(set = 0, binding = 3) uniform sampler2D t3;\n"
+            "layout(set = 0, binding = 4) uniform sampler2D t4;\n"
+            "vec3 unfold(vec2 e) {\n"
+            "  vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));\n"
+            "  if (n.z < 0.0) n.xy = (1.0 - abs(e.yx)) * vec2(e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0);\n"
+            "  return normalize(n);\n"
+            "}\n"
+            "void main() {\n"
+            "  ivec2 ip = ivec2(gl_FragCoord.xy), last = (ivec2(pc.sz.xy) + 1) / 2 - 1;\n"
+            "  float d = texelFetch(t2, ip, 0).r, w = view_w(d), share = abs(pc.m.w), n = 0.0;\n"
+            "  vec3 ray = ray_at(vec2(ip) * 2.0 + 0.5), V = -normalize(ray), n_ = normal_of(texelFetch(t4, min(ip * 2, ivec2(pc.sz.xy) - 1), 0).rgb);\n"
+            "  n_ /= max(length(n_), 1e-6);\n"
+            "  vec3 X = unfold(vec2(pc.z.w, pc.n.w)), Y = unfold(pc.sz.zw), N = vec3(dot(n_, X), dot(n_, Y), dot(n_, cross(X, Y)) * sign(pc.m.w));\n"
+            "  if (dot(N, V) < 0.02) N = V;\n"
+            "  float own = dot(ray, N) * w, lim = -1.0 / (max(2.0 * pc.x.w, 0.006) * w + 0.002);\n"
+            "  vec4 lo = vec4(1.0), hi = vec4(0.0);\n"
+            "  o = vec4(0.0);\n"
+            "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
+            "    ivec2 q = clamp(ip + ivec2(x, y), ivec2(0), last);\n"
+            "    float off = dot(ray_at(vec2(q) * 2.0 + 0.5), N) * view_w(texelFetch(t2, q, 0).r) - own;\n"
+            "    float a = exp(abs(off) * lim) / (1.0 + float(x * x + y * y) * 0.25);\n"
+            "    vec4 v = texelFetch(t0, q, 0);\n"
+            "    lo = min(lo, v); hi = max(hi, v);\n"
+            "    o += v * a; n += a;\n"
+            "  }\n"
+            "  o /= n;\n"
+            "  if (d <= 0.0 || share >= 1.0) return;\n"
+            "  vec3 c = (ray.x * pc.x.xyz + ray.y * pc.y.xyz + pc.z.xyz) * w + pc.m.xyz;\n"
+            "  if (c.z <= 0.0) return;\n"
+            "  vec2 h = (c.xy / c.z * vec2(1.0, pc.n.x) * 0.5 + 0.5) * pc.n.yz;\n"
+            "  if (any(lessThan(h, vec2(0.0))) || any(greaterThanEqual(h, pc.n.yz))) return;\n"
+            "  h = (h - 0.5) * 0.5;\n"
+            "  last = (ivec2(pc.n.yz) + 1) / 2 - 1;\n"
+            "  vec2 b = floor(h), f = h - b;\n"
+            "  vec4 old = vec4(0.0);\n"
+            "  n = 0.0;\n"
+            "  for (int i = 0; i < 4; i++) {\n"
+            "    ivec2 o2 = ivec2(i & 1, i >> 1), at = ivec2(b) + o2;\n"
+            "    if (any(lessThan(at, ivec2(0))) || any(greaterThan(at, last))) continue;\n"
+            "    float k = (o2.x == 1 ? f.x : 1.0 - f.x) * (o2.y == 1 ? f.y : 1.0 - f.y) * step(abs(view_w(texelFetch(t3, at, 0).r) - c.z), 0.04 * c.z + 0.02);\n"
+            "    old += k * texelFetch(t1, at, 0); n += k;\n"
+            "  }\n"
+            "  if (n <= 0.05) return;\n"
+            "  old = clamp(old / n, lo - 0.05, hi + 0.05);\n"
+            "  o = mix(old, o, mix(1.0, share, min(n * 2.0, 1.0)));\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
     // gtao_vapply.frag for it: t3 the G-buffer's albedo. Light that reaches a corner is thrown back and forth there before it
-    // leaves, on bright things more of it, each time in their colour (Jimenez 2016's fit of it)
+    // leaves, on bright things more of it, each time in their colour (Jimenez 2016's fit of it; the lighting's reflections count
+    // on the same: exec.c lit_twin, later_)
     if (!strcmp(name, "gtao_wapply.frag")) {
         *stage = STAGE_FRAGMENT;
         static char *src;
