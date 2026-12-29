@@ -117,6 +117,7 @@ void limited_frame(uint64_t now) {
     extern uint64_t rq_render_cpu_ns(void), rec_cpu_ns(void), vk_draws_total(void), vk_shown_wait_ns(void);
     extern int64_t pace_gpu_ns(void);
     extern uint64_t vk_build_ns(void);
+    extern int background_fps(void);
     extern int za_fps_target(void);
     extern bool za_fps_held(void);
     extern volatile uint32_t g_display_mhz;
@@ -145,7 +146,7 @@ void limited_frame(uint64_t now) {
                        .gpu = b.gpu < 0 ? -1 : (double)(b.gpu - a.gpu) / t, .draw = rq > rec ? rq : rec,
                        .build = (double)(b.build - a.build) / t, .draws = (double)(b.draws - a.draws) / frames,
                        .longest = (double)longest / 1e9, .synced = g_display_mhz != 0, .held = za_fps_held(), .chosen = za_fps_target() != 0, .power = power_since_last(true)};
-        Limit is = limit_of(&l);
+        Limit is = background_fps() ? LIMIT_FRAMES : limit_of(&l);  // (F1 > Background limit: its wait is none of those above)
         if (is != next) next = is, since = now;
         if (is == LIMIT_NONE || now - since >= HOLD_NS) atomic_store_explicit(&answer, is, memory_order_relaxed);
         if (log) LOG("[limit] %d (shown %d): %.1f fps of %.0f, paced %.2f shown %.2f gpu %.2f render %.2f recorder %.2f build %.2f, "

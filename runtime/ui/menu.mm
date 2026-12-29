@@ -1297,18 +1297,21 @@ static void rows_frame_rate(bool in_game, bool la, bool old) {  // old: the two 
 static void row_frame_rate(bool in_game, bool la) { rows_frame_rate(in_game, la, false); }
 static void rows_old_frame_rate(bool in_game, bool la) { rows_frame_rate(in_game, la, true); }
 static void row_background(bool in_game, bool la) {  // (nvn/objects.c background_wait: at once)
-    (void)in_game;
+    extern bool g_za_any_rate;
     if (la) return;
+    const int own = in_game && !g_za_any_rate ? 0 : 1;  // (not chosen: 30 on 2.0.2, none on older versions)
     static const int fps[] = {0, 30, 5};
     const char *names[] = {TR("Off", "Desligado"), "30 FPS", "5 FPS"};
-    int cur = 0;
+    int cur = g_settings.background_fps < 0 ? own : 0;
     for (int i = 1; i < 3; i++) if (g_settings.background_fps == fps[i]) cur = i;
     opt_rate_next(RATE_LESS, RATE_LESS, RATE_NONE, RATE_NONE);
-    if (opt_choice(TR("Background limit", "Limite em segundo plano"), &cur, names, 3, 0,
+    if (opt_choice(TR("Background limit", "Limite em segundo plano"), &cur, names, 3, own,
                    TR("Lowers the frame rate while you use another window or the game is minimized, to save power. At 30 FPS the "
-                      "game goes on at its normal speed. At 5 FPS it runs much slower and saves the most.",
+                      "game goes on at its normal speed. At 5 FPS it runs much slower and saves the most. "
+                      "Choose Off if you play while another window is in front.",
                       "Baixa a taxa de quadros enquanto você usa outra janela ou o jogo está minimizado, para poupar energia. A "
-                      "30 FPS o jogo continua na velocidade normal. A 5 FPS ele fica bem mais lento e poupa mais.")))
+                      "30 FPS o jogo continua na velocidade normal. A 5 FPS ele fica bem mais lento e poupa mais. "
+                      "Escolha Desligado se você joga com outra janela na frente.")))
         g_settings.background_fps = fps[cur];
 }
 
@@ -2770,8 +2773,12 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (held down, ImGui repeats a little faster than IsKeyPressed: its moves between ours would be its spatial pick again)
     const ImGuiContext &nav = *ImGui::GetCurrentContext();
     if (nav_row >= 0 && !down && !up && nav.NavMoveSubmitted && (nav.NavMoveDir == ImGuiDir_Down || nav.NavMoveDir == ImGuiDir_Up) &&
-        !(nav.NavMoveFlags & (ImGuiNavMoveFlags_IsPageMove | ImGuiNavMoveFlags_ScrollToEdgeY)))  // (Page Up / Down, Home, End)
+        !(nav.NavMoveFlags & (ImGuiNavMoveFlags_IsPageMove | ImGuiNavMoveFlags_ScrollToEdgeY))) {  // (Page Up / Down, Home, End)
         ImGui::NavMoveRequestCancel();
+        // (a controller's move from a row that isn't all in view: ImGui has dropped its cursor for it already. Left so, the next
+        // Down found no row to go on from and ImGui took the page's first: a held d-pad went round at the end of the list)
+        if (!nav.NavId) opt_focus_row(nav_row);
+    }
     opt_frame_reset();
     // The cursor moved out of the page (ImGui's pick, applied this frame for last frame's press - Up from the page's
     // top control): onto the selected tab. ImGui's pick was the tab nearest the control's x (Controls, from most
@@ -2782,7 +2789,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     if (nav_in_page && g.NavJustMovedToId && g.NavWindow == root && !any_popup) g_focus_tab = -100, g_focus_frames = 0;
     recommended_window(scale, in_game);
     if (in_game) {  // options for the next start (RestartSnap): the question on closing (the bar: below the page)
-        if (g_rs_ask) { g_rs_ask = false; ImGui::OpenPopup("###restart_ask"); }
+        if (g_rs_ask) { g_rs_ask = false; opt_focus_row(-1); ImGui::OpenPopup("###restart_ask"); }  // (no row takes the cursor behind it)
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (ImGui::BeginPopupModal(TR("Apply changes?###restart_ask", "Aplicar mudanças?###restart_ask"), NULL,
                                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
@@ -3067,12 +3074,20 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     ImGui::NewFrame();
 
     if (g_settings.show_fps) {
-        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 16 * scale, 16 * scale), 0, ImVec2(1, 0));
+        // Up to 1080p as the rest. Above, it grows by less than a third as much: sized like the menu, its text was 68 px high at 4K
+        const float k = scale > 1 ? (1 + 0.3f * (scale - 1)) / scale : 1;
+        const ImGuiStyle &st = ImGui::GetStyle();
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(st.WindowPadding.x * k, st.WindowPadding.y * k));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(st.ItemSpacing.x * k, st.ItemSpacing.y * k));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, st.WindowRounding * k);
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 16 * scale * k, 16 * scale * k), 0, ImVec2(1, 0));
         ImGui::SetNextWindowBgAlpha(0.7f);
         ImGui::Begin("##fps", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::SetWindowFontScale(k);
         fps_draw();
         ImGui::End();
+        ImGui::PopStyleVar(3);
     }
 
     if (dt && devtools_draw) devtools_draw(io.DisplaySize.x, io.DisplaySize.y, scale);

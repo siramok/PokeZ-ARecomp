@@ -13332,6 +13332,34 @@ static struct {
 } mblur = {.frame = ~0ull};
 static void mblur_note(const MblurIn *in, const float *u, bool reset);
 
+// A frame with a scene that no draw was taken for the copy in (fsr2_copy): said once per reason, or a scene that stays as coarse
+// as it was drawn leaves no trace in the log. Looked at in the next frame; the reason is that of the first opaque draw into
+// the shown image
+static void upscale_missed(uint64_t f, const TexBackend *db, const TexBackend *sb) {
+    static uint64_t had, why_frame;
+    static char why[200], said[8][200];
+    static int nsaid;
+    if (had && had != f) {
+        const bool missed = fsr2_ok_frame != had;
+        const uint64_t was = had;
+        had = 0;
+        if (missed && nsaid < 8) {
+            if (why_frame != was) snprintf(why, sizeof why, "nothing opaque drawn into the shown image");
+            int i = 0;
+            while (i < nsaid && strcmp(said[i], why)) i++;
+            if (i == nsaid) snprintf(said[nsaid++], sizeof said[0], "%s", why), LOG("[taa] frame %llu: the scene was not upscaled: %s\n", (unsigned long long)was, why);
+        }
+    }
+    if (mv_frame[0] != f) return;
+    had = f;
+    if (why_frame == f || !db || !db->presented || st.color_state[0]) return;
+    const TexBackend *zb = mv_depth ? mv_depth->backend : NULL;
+    why_frame = f;
+    snprintf(why, sizeof why, "shader %016llx, shown %dx%d, picture %dx%d (%d levels, format %d, drawn %.2f of %.2f), depth %dx%d (drawn %.2f of %.2f)",
+             (unsigned long long)g_cur_fs_hash, (int)db->width, (int)db->height, sb ? (int)sb->width : 0, sb ? (int)sb->height : 0, sb ? (int)sb->levels : 0,
+             sb ? (int)sb->format : 0, sb ? sb->sx : 0, sb ? sb->ax : 0, zb ? (int)zb->width : 0, zb ? (int)zb->height : 0, zb ? zb->sx : 0, zb ? zb->ax : 0);
+}
+
 // Called for each draw with its program: true when this draw was the game's copy into its shown image and FSR 2 did
 // it instead (the draw is then skipped)
 static bool fsr2_copy(Prog *pr) {
@@ -13346,6 +13374,10 @@ static bool fsr2_copy(Prog *pr) {
     const bool blur = mblur_ms() > 0;
     bool fg = vk_fg_wants_motion(), only = taa_kind() == TAA_GAME;  // (only: nothing but the motion for these two)
     if ((only ? fg_frame : fsr2_ok_frame) == f) return false;
+    if (!only && taa_share_wanted() < 1) {
+        NvnTexture *from = db && db->presented && !st.color_state[0] ? frag_tex(pr, 0) : NULL;
+        upscale_missed(f, db, from ? from->backend : NULL);
+    }
     if (!db || st.color_state[0] || !db->presented || mv_frame[0] != f || !mv_depth || !mv_depth->backend) return false;
     NvnTexture *src = frag_tex(pr, 0);
     TexBackend *sb = src ? src->backend : NULL, *zb = mv_depth->backend;
