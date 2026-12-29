@@ -14364,21 +14364,20 @@ static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageV
 // Particles and things moved without bones have the camera's motion here too. The plants' swaying is left out: grass near the
 // character would lose its sharpness, and only while frames are made. A photo taken in the game gets none, unless its request
 // comes between the blur and the end of the frame. (Its photo mode itself can't be told for every version of the game.)
-// (tests) LARECOMP_MBLUR=<ms>; _LEAN=1: the cheaper shader; _TAPS=<n>: its most samples (14, lean 8); _TURN=<0-1>, _DEAD=<pixels
-// at 1080 lines>, _MAX=<% of the width>: the rules above; _EDGE=<0-1>: how much more a pixel next to something still keeps of
-// itself (0.5); _NOISE=0: samples evenly apart, 1: moved, the same in each frame (the default), 2: another way in each;
-// _FRAME=<ms>: taken for the frame's time, for the same picture in each run; _FROM=<frame>: none before that one; _DEBUG=1-3:
-// mblur_debug.frag
+// (tests) LARECOMP_MBLUR=<ms>; _TAPS=<n>: its most samples (40: they read each pixel of the longest blur, up to 4K); _TURN=
+// <0-1>, _DEAD=<pixels at 1080 lines>, _MAX=<% of the width>: the rules above; _EDGE=<0-1>: how much more a pixel next to
+// something still keeps of itself (0.5); _NOISE: where a longer blur leaves gaps between the samples, 0: they stay there, 1: moved, the
+// same in each frame (the default), 2: another way in each; _FRAME=<ms>: taken for the frame's time, for the same picture in
+// each run (with LARECOMP_FRAME_DT_FORCE=0: 16.667); _FROM=<frame>: none before that one; _DEBUG=1-4: mblur_debug.frag
 static const char mb_pack[] = "mblur_pack.frag", mb_tile[] = "mblur_tile.frag", mb_around[] = "mblur_around.frag",
                   mb_any[] = "mblur_any.frag", mb_aside[] = "mblur_aside.frag";
 static struct { const char *fs; float turn, dead, most, edge, frame; int taps, noise, debug; long from; } mb_set;
 static VkBuffer mb_args;  // (mblur_any.frag's pixel)
 static void mblur_setup(VkFormat shown) {
     if (!mb_set.fs) {
-        const bool lean = gtao_env("LARECOMP_MBLUR_LEAN", 0) != 0;
         mb_set.debug = (int)gtao_env("LARECOMP_MBLUR_DEBUG", 0);
-        mb_set.taps = (int)gtao_env("LARECOMP_MBLUR_TAPS", lean ? 8 : 14);
-        mb_set.taps = lean ? (mb_set.taps < 4 ? 4 : mb_set.taps) : mb_set.taps < 6 ? 3 : mb_set.taps / 2;  // (mblur.frag's are pairs)
+        mb_set.taps = (int)gtao_env("LARECOMP_MBLUR_TAPS", 40) / 2;  // (to each side)
+        if (mb_set.taps < 1) mb_set.taps = 1;
         mb_set.turn = gtao_env("LARECOMP_MBLUR_TURN", 0.6f);
         mb_set.dead = gtao_env("LARECOMP_MBLUR_DEAD", 1.5f);
         mb_set.most = gtao_env("LARECOMP_MBLUR_MAX", 2);
@@ -14386,7 +14385,7 @@ static void mblur_setup(VkFormat shown) {
         mb_set.noise = (int)gtao_env("LARECOMP_MBLUR_NOISE", 1);
         mb_set.frame = gtao_env("LARECOMP_MBLUR_FRAME", 0);
         mb_set.from = (long)gtao_env("LARECOMP_MBLUR_FROM", 0);
-        mb_set.fs = mb_set.debug ? "mblur_debug.frag" : lean ? "mblur_lean.frag" : "mblur.frag";
+        mb_set.fs = mb_set.debug ? "mblur_debug.frag" : "mblur.frag";
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = sizeof(VkDrawIndirectCommand),
                                  .usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
@@ -14396,8 +14395,8 @@ static void mblur_setup(VkFormat shown) {
     // (all built in the first frame with it, not in the middle of the first turn)
     const VkFormat f = shown == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_UNDEFINED : shown;
     post_pipeline_kind(mb_pack, 0, VK_FORMAT_UNDEFINED, VK_FORMAT_R16G16B16A16_SFLOAT);
-    post_pipeline_kind(mb_tile, 0, VK_FORMAT_UNDEFINED, VK_FORMAT_R16G16_SFLOAT);
-    post_pipeline_kind(mb_around, 0, VK_FORMAT_UNDEFINED, VK_FORMAT_R16G16_SFLOAT);
+    post_pipeline_kind(mb_tile, 0, VK_FORMAT_UNDEFINED, VK_FORMAT_R16G16B16A16_SFLOAT);
+    post_pipeline_kind(mb_around, 0, VK_FORMAT_UNDEFINED, VK_FORMAT_R16G16B16A16_SFLOAT);
     post_pipeline_kind(mb_any, 0, VK_FORMAT_UNDEFINED, VK_FORMAT_R32G32B32A32_UINT);
     post_pipeline_kind(mb_aside, 0, VK_FORMAT_UNDEFINED, f);
     post_pipeline_kind(mb_set.fs, 7, VK_FORMAT_UNDEFINED, f);
@@ -14466,8 +14465,9 @@ static void mblur_apply(void) {
     vk_end_pass();
     TexBackend *src = in.out ? in.out : fsr2_image(9, raw_format(in.db->format), in.aw, in.ah, drawn);
     TexBackend *pck = fsr2_image(10, VK_FORMAT_R16G16B16A16_SFLOAT, in.iw, in.ih, drawn);
-    TexBackend *row = fsr2_image(11, VK_FORMAT_R16G16_SFLOAT, itw, in.ih, drawn), *til = fsr2_image(12, VK_FORMAT_R16G16_SFLOAT, itw, ith, drawn);
-    TexBackend *aro = fsr2_image(13, VK_FORMAT_R16G16_SFLOAT, itw, ith, drawn), *col = fsr2_image(15, VK_FORMAT_R16G16_SFLOAT, 1, ith, drawn);
+    const VkFormat tf = VK_FORMAT_R16G16B16A16_SFLOAT;
+    TexBackend *row = fsr2_image(11, tf, itw, in.ih, drawn), *til = fsr2_image(12, tf, itw, ith, drawn);
+    TexBackend *aro = fsr2_image(13, tf, itw, ith, drawn), *col = fsr2_image(15, tf, 1, ith, drawn);
     TexBackend *any = fsr2_image(16, VK_FORMAT_R32G32B32A32_UINT, 1, 1, drawn | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!src || !pck || !row || !til || !aro || !col || !any) return;
     VkCommandBuffer cb = vk_cmd();
@@ -14478,7 +14478,7 @@ static void mblur_apply(void) {
     post_area_w = tw;
     post_pass(cb, mb_tile, (VkImageView[]){post_view(pck)}, 1, row, (float[8]){1, 0, (float)k, 0, (float)in.w, (float)in.h}, false);
     post_area_h = th;
-    post_pass(cb, mb_tile, (VkImageView[]){post_view(row)}, 1, til, (float[8]){0, 1, (float)k, 0, (float)tw, (float)in.h}, false);
+    post_pass(cb, mb_tile, (VkImageView[]){post_view(row)}, 1, til, (float[8]){0, 1, (float)k, 1, (float)tw, (float)in.h}, false);
     post_pass(cb, mb_around, (VkImageView[]){post_view(til)}, 1, aro, (float[8]){(float)tw, (float)th}, false);
     // With the camera still the characters are drawn all the same, and only here it shows whether one of them moves on the
     // screen. If not, the GPU skips the rest: the picture aside and the blur
