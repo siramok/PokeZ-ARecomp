@@ -182,7 +182,8 @@ static Cache *slot_of(uint64_t cache) {
 static Cache *ready(uint64_t cache) {
     uint64_t base = g_modules[0].base, engine = U64(cache + TC_ENGINE);
     int w = (int)U32(cache + TC_W), h = (int)U32(cache + TC_H), k = wanted_k();
-    if (!engine || U64(cache + TC_CLASS_OF) != base + FN_CLASS_OF || U64(cache + TC_CLASS_H) != base + FN_CLASS_H) return NULL;  // (not made yet)
+    if (!engine || U64(cache + TC_CLASS_OF) != base + FN_CLASS_OF || U64(cache + TC_CLASS_H) != base + FN_CLASS_H ||
+        !U64(cache + TC_MEM)) return NULL;  // (not made yet: its memory comes last)
     if (w < 256 || w > 2048 || h < 256 || h > 2048 || w % TILE || h % TILE) return NULL;
     Cache *a = slot_of(cache);
     if (a && a->engine == engine && a->k == k) return a;
