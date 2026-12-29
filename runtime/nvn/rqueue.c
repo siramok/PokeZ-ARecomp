@@ -290,6 +290,7 @@ static void *run(void *arg) {
             else backend_execute(it.handle);
             break;
         case IT_PRESENT: {
+            { extern void limit_test_delay(int); limit_test_delay(1); }
             backend_present_now(it.tex, it.frame);
             // (vulkan/device.c: F9's frame, as translated; weak - the Metal backend decides it on the game thread)
             extern void debug_frame_after_present(uint64_t frame) __attribute__((weak));

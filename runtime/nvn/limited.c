@@ -112,8 +112,31 @@ static _Atomic int answer;
 Limit limited_by(void) { return (Limit)atomic_load_explicit(&answer, memory_order_relaxed); }
 
 uint64_t g_limit_wait_ns;  // (objects.c present_pace: the frame limit's waits so far)
+#define PH_N 4
+#define PH_NS 1000000000ull
+static int test_ms(void) { static int ms = -1; if (ms < 0) ms = getenv("LIMTEST_MS") ? atoi(getenv("LIMTEST_MS")) : 0; return ms; }
+void limit_test_delay(int who) {  // 1 render thread, 2 presenting thread, 3 recorder
+    static int bw = -1, bm; if (bw < 0) { const char *e = getenv("LIMTEST_BURN"); bw = 0; if (e) sscanf(e, "%d,%d", &bw, &bm); }
+    if (bw == who) { uint64_t t = plat_now_ns() + (uint64_t)bm * 1000000; while (plat_now_ns() < t) {} }  // (busy, all the time)
+    if (!test_ms()) return;
+    uint64_t now = plat_now_ns();
+    if ((int)(now / PH_NS % PH_N) == who) plat_sleep_until_ns(now + (uint64_t)test_ms() * 1000000);
+}
+static void test_note(uint64_t now) {
+    static uint64_t last, said; static int ph = -1, skip; static double sum[PH_N]; static int n[PH_N];
+    if (!test_ms() || now < 1) return;
+    int p = (int)(now / PH_NS % PH_N);
+    if (p != ph) ph = p, skip = 5;
+    double ms = (double)(now - last) / 1e6; last = now;
+    extern uint64_t vk_draws_total(void); static uint64_t d0; uint64_t d = vk_draws_total(); bool play = d - d0 > 1000; d0 = d;
+    if (skip) { skip--; return; }
+    if (!play || ms > 100) return;
+    sum[p] += ms, n[p]++;
+    if (now - said > 4000000000ull) { said = now; LOG("[limtest] none %.2f render %.2f present %.2f recorder %.2f ms (%d %d %d %d frames)\n", sum[0]/(n[0]+!n[0]), sum[1]/(n[1]+!n[1]), sum[2]/(n[2]+!n[2]), sum[3]/(n[3]+!n[3]), n[0], n[1], n[2], n[3]); }
+}
 void limited_frame(uint64_t now) {
 #ifndef __APPLE__
+    test_note(now); limit_test_delay(2);
     extern uint64_t rq_render_cpu_ns(void), rec_cpu_ns(void), vk_draws_total(void), vk_shown_wait_ns(void);
     extern int64_t pace_gpu_ns(void);
     extern uint64_t vk_build_ns(void);

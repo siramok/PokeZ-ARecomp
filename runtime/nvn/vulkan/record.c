@@ -651,6 +651,7 @@ static void present_run(const void *p) {
         if (a->n && a->k == a->n - 1) vk_rfx_present_start(a->frame_id), vk_rfx_present_end(a->frame_id);
         vk_fg_push(a);
     } else rec_present_on(g_vk.queue, a, false);
+    { extern void limit_test_delay(int); limit_test_delay(3); }
     atomic_fetch_add_explicit(&presents_done, 1, memory_order_release);
     if (on > 0) {
         atomic_store_explicit(&cpu_ns, plat_thread_cpu_ns(), memory_order_relaxed);
