@@ -334,7 +334,11 @@ void settings_load(void) {
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
+#ifdef __APPLE__
+        else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;  // (no "Limited by" line: limited.c)
+#else
         else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) < 0 || atoi(val) > 2 ? 0 : atoi(val);
+#endif
         else if (!strcmp(key, "mystery_gift")) g_settings.mystery_gift = atoi(val) != 0;
         else if (!strcmp(key, "content_stones")) g_settings.content_stones = atoi(val) != 0;
         else if (!strcmp(key, "content_trade")) g_settings.content_trade = atoi(val) != 0;

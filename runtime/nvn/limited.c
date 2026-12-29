@@ -24,9 +24,12 @@ Limit limit_of(const LimitLook *l) {
     if (l->longest > 0.25 || l->draws < 300) return LIMIT_NONE;  // (a load; a menu, a movie, the title)
     // (paced alone doesn't say it: below the limit a short frame after a long one waits too. half: the game's own 30 fps mode)
     bool half = !l->chosen && l->target > 45 && fabs(l->fps - 30) < 1 && l->paced > 0.1;
-    if (half || (l->target > 0 && l->fps > l->target * 0.95)) return !l->held ? LIMIT_FRAMES : l->synced ? LIMIT_VSYNC : LIMIT_DISPLAY;
+    // (just short of the limit it has to be seen waiting: a Deck at 61 of 63 fps never did. shown is 0.03 without any wait)
+    const bool reached = l->target > 0 && (l->fps > l->target * 0.99 || (l->fps > l->target * 0.95 && (l->paced > 0.03 || l->shown > 0.1)));
+    if (half || reached) return !l->held ? LIMIT_FRAMES : l->synced ? LIMIT_VSYNC : LIMIT_DISPLAY;
     if (l->build > 0.25 && l->longest * l->fps > 1.5) return LIMIT_SHADERS;  // (frames that waited for one, not only builds beside)
-    if (l->shown > 0.1 && l->gpu < 0.85) return l->synced ? LIMIT_VSYNC : LIMIT_OUTSIDE;
+    // (no GPU timer: a wait for an image can be one for the GPU too, so it isn't known)
+    if (l->shown > 0.1 && l->gpu < 0.85) return l->gpu < 0 ? LIMIT_NONE : l->synced ? LIMIT_VSYNC : LIMIT_OUTSIDE;
     // (never 1: the GPU waits for the next submission at each frame's start. A Deck at its limit, the busy street: 0.87..0.92)
     bool gpu = l->gpu > 0.85, draw = l->draw > 0.8;  // (a fast PC at 720p, the render thread its limit: 0.82..0.92. The Deck's mixed case below: up to 0.79)
     // One power budget for the CPU and the GPU, used up: what one of them saves the other one gets. In the Deck's busy street
@@ -41,7 +44,7 @@ Limit limit_of(const LimitLook *l) {
 }
 
 #ifdef __linux__
-// The chip's own word on its power limit: amdgpu's gpu_metrics, the APUs' format 2.2 and newer (indep_throttle_status, bits
+// The chip's own word on its power limit: amdgpu's gpu_metrics, the APUs' format 2.2 and later 2.x (indep_throttle_status, bits
 // 0..7: the power limits). Desktop cards have another format, and reach theirs at every full load.
 static bool card_is(int i) {  // (the GPU the game renders on, not an APU beside it)
     extern void vk_gpu_ids(uint32_t *vendor, uint32_t *device);

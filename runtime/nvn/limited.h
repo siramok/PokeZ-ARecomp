@@ -36,4 +36,4 @@ typedef struct {
 Limit limit_of(const LimitLook *l);  // (no state: tools/test_limited.c)
 
 void limited_frame(uint64_t now);  // once a frame, on the presenting thread (pace.c)
-Limit limited_by(void);            // any thread; the same answer for at least a second
+Limit limited_by(void);            // any thread; a new answer has to last a second first, LIMIT_NONE is at once
