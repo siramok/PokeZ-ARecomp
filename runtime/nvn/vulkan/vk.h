@@ -235,6 +235,7 @@ typedef struct TexBackend {
     uint64_t name_hash;  // (textures.c: the name pack textures go by - hash_full; data_hash may be the fast hash)
     uint32_t wgen;  // page write tracking generation at the last upload check (textures.c)
     bool scalable, presented, shown;  // (shown: presented itself, not only copied into a presented image)
+    bool portrait;  // the player drawn for a menu (textures.c tex_portrait): whole where the scene is drawn smaller, as the shown image
     uint64_t touched_frame, frame_cleared;
     uint32_t level_gen;
     float sx, sy;        // the scale the contents were drawn at (scalable textures)
