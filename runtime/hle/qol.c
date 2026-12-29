@@ -218,11 +218,47 @@ static bool apply_tilt(int removed) {  // false: not set up yet (or not the name
     return true;
 }
 
+#include <SDL3/SDL.h>
+static int cmp_f(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
+static void step_set(const char *k, int v) {
+#define I(n, f) if (!strcmp(k, n)) { g_settings.f = v; return; }
+#define B(n, f) if (!strcmp(k, n)) { g_settings.f = v != 0; return; }
+    I("ao", gtao) I("aor", gtao_range) I("gi", ssgi) I("wmode", water_mode) I("sres", shadow_res) I("ssharp", shadow_sharp) I("people", people_limit) I("draw", draw_dist)
+    I("appear", appear_dist) I("load", load_dist) I("dlss", dlss_render) I("blur", motion_blur) I("fsr", taa_render) I("model", dlss_model) B("full", full_detail)
+    B("contact", contact_shadows) B("soft", soft_shadows) B("water", water_ssr) B("wdepth", water_depth) B("caus", water_caustics) B("smooth", smooth_anim) B("bloom", bloom) B("aniso", aniso16) B("hd", tex_hd)
+    LOG("[step] unknown %s\n", k);
+}
+static void step_tick(void) {
+    static const char *spec; static int init, at = -1; static Settings base; static uint64_t t0, last, seen; static float ms[20000]; static int n;
+    static unsigned long from = 1300; static double secs = 5, settle = 1.2; static char cur[256];
+    if (!init) { init = 1; spec = getenv("STEPS"); if (getenv("STEP_FROM")) from = strtoul(getenv("STEP_FROM"), 0, 10); if (getenv("STEP_S")) secs = atof(getenv("STEP_S")); }
+    extern uint64_t renderer_present_count(void);
+    if (!spec || renderer_present_count() < from || renderer_present_count() == seen) return;
+    seen = renderer_present_count();
+    uint64_t now = SDL_GetTicksNS();
+    if (at >= 0) {
+        if (now - t0 > settle * 1e9 && last && n < 20000) ms[n++] = (now - last) / 1e6f;
+        last = now;
+        if (now - t0 < (secs + settle) * 1e9) return;
+        double sum = 0; for (int i = 0; i < n; i++) sum += ms[i];
+        qsort(ms, n, sizeof *ms, cmp_f);
+        double low = 0; int c = n / 100 > 0 ? n / 100 : 1; for (int i = n - c; i < n; i++) low += ms[i];
+        if (n) LOG("[step] %-28s %6.1f fps  1%%low %6.1f  p99 %5.1f ms  max %5.1f ms  (%d)\n", cur, n * 1000 / sum, c * 1000 / low, ms[(int)(n * .99)], ms[n - 1], n);
+    } else base = g_settings;
+    at++, n = 0, t0 = now, last = 0;
+    g_settings = base;
+    const char *p = spec; for (int i = 0; i < at && p; i++) { p = strchr(p, '|'); if (p) p++; }
+    if (!p) { LOG("[step] done\n"); spec = NULL; return; }
+    snprintf(cur, sizeof cur, "%.*s", (int)strcspn(p, "|"), p);
+    char b[256]; snprintf(b, sizeof b, "%s", cur);
+    for (char *sv, *t = strtok_r(b, ";", &sv); t; t = strtok_r(NULL, ";", &sv)) { char *e = strchr(t, '='); if (e) *e = 0, step_set(t, atoi(e + 1)); }
+}
 // LARECOMP_SETTING_AT="frame:key=value,..." (test): flip an in-game menu toggle at that presented frame, as the menu
 // would (move_360, blur_removal, dpad_move: 0 / 1; Cosmetics colour rows: a palette name or #RRGGBB - tunic, hearts,
 // hair, shield, skin, leaves, grass, sand; enemy_colours: 0 / 1 / 2; screen_filter: 0-3; Upscaling quality:
 // temporal_aa_render, dlss_render, xess_render: percent, upscaling_dynamic: 0 / 1).
 void setting_at_tick(void) {
+    step_tick();
     static const char *spec;
     static int init;
     static uint64_t last;
