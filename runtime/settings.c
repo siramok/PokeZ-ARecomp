@@ -74,7 +74,7 @@ Settings g_settings = {
     .rumble_strength = 100,
     .controller_light = true,
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
-    .show_fps = false,
+    .show_fps = 0,
     .mystery_gift = false,  // (F1 > Online > Mystery Gift: on, the game sees a connection and the gift list is fetched)
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
     .smooth_anim = true,  // (Pokémon Z-A 2.0.2: distant characters animate every frame)
@@ -854,7 +854,7 @@ void settings_load(void) {
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
-        else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
+        else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) < 0 || atoi(val) > 2 ? 0 : atoi(val);
         else if (!strcmp(key, "mystery_gift")) g_settings.mystery_gift = atoi(val) != 0;
         else if (!strcmp(key, "content_stones")) g_settings.content_stones = atoi(val) != 0;
         else if (!strcmp(key, "content_trade")) g_settings.content_trade = atoi(val) != 0;
