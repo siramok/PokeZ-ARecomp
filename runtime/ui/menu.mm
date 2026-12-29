@@ -915,6 +915,9 @@ static void xess_note(void) {
     else if (why == XESS_WHY_OLD)
         say = TR("libxess.dll is too old or not the right file. Replace it with the one from Intel's XeSS SDK.",
                  "O libxess.dll é antigo demais ou não é o arquivo certo. Substitua-o pelo do XeSS SDK da Intel.");
+    else if (why == XESS_WHY_UNSIGNED)
+        say = TR("libxess.dll isn't signed by Intel, so it isn't loaded. Use the one from Intel's XeSS SDK (bin/libxess.dll).",
+                 "O libxess.dll não tem a assinatura da Intel, então não é carregado. Use o do XeSS SDK da Intel (bin/libxess.dll).");
     else if (why == XESS_WHY_RESTART)
         say = TR("It needs a game restart.", "Precisa reiniciar o jogo.");
     else if (why == XESS_WHY_UNKNOWN)
@@ -1997,6 +2000,7 @@ static void page_display(bool in_game, bool la) {
     row_frame_rate(in_game, la);
     row_background(in_game, la);
     rows_old_frame_rate(in_game, la);
+    row_background(in_game, la);
     rows_dynamic(in_game, la);
     rows_hdr(in_game, la);
     row_field_of_view(in_game, la);

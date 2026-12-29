@@ -2538,13 +2538,12 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         {   // F1 > FSR 2 render resolution: the scene drawn smaller, FSR 2 upscaling it (exec.c vk_taa_render_share)
             extern float vk_taa_render_share(void);
             extern void renderer_set_present_full(bool on);
-            const float k = vk_taa_render_share();
-            if (k < 1) os.sx *= k, os.sy *= k;
-            // (the textures' mip bias: log2(render / display) - 1, as AMD and NVIDIA advise; Intel wants it without the 1. DLSS gets
-            // half a step less, in the range NVIDIA gives for fine patterns that flicker: with the whole one, dark patches came
-            // and went on far roofs' tiles while the camera moved)
+            float k = vk_taa_render_share();
+            // (the textures' mip bias: log2(render / display) - 1, as AMD and NVIDIA advise. DLSS gets half a step less, in the
+            // range NVIDIA gives for fine patterns that flicker: with the whole one, dark patches came and went on far
+            // roofs' tiles while the camera moved. Intel wants it without the 1 for XeSS)
             extern bool vk_taa_dlss(void), vk_taa_xess(void);
-            if (k < 1) os.lines *= k * (vk_taa_xess() ? 1 : vk_taa_dlss() ? 0.7071f : 0.5f);
+            if (k < 1) os.sx *= k, os.sy *= k, os.lines *= k * (vk_taa_xess() ? 1 : vk_taa_dlss() ? 0.7071f : 0.5f);
             renderer_set_present_full(k < 1);
         }
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;

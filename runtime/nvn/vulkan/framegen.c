@@ -190,7 +190,7 @@ static bool init(void) {
                                               VK_SHADER_STAGE_COMPUTE_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = N_IN + 1, .pBindings = b};
     VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &di, NULL, &F.dsl));
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(HudPush)};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(HudPush) > 32 ? sizeof(HudPush) : 32};  // (the HUD's rects; the others' a + part)
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &F.dsl,
                                      .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &li, NULL, &F.layout));
@@ -297,8 +297,11 @@ static void pass_part(VkCommandBuffer cb, int p, const VkImageView in[N_IN], Tex
     rec_UpdateDescriptorSets(N_IN + 1, w);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.pipe[p]);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.layout, 0, 1, &set, 0, NULL);
-    rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p == P_HUD ? sizeof(HudPush) : 16, pc);
-    if (p != P_HUD) rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 16, 16, mo.part);  // (the shaders' part)
+    if (p == P_HUD) rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(HudPush), pc);
+    else {
+        rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
+        rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 16, 16, mo.part);  // (the shaders' part)
+    }
     rec_CmdDispatch(cb, (pw + 7) / 8, (ph + 7) / 8, 1);
     vk_full_barrier(cb);
 }

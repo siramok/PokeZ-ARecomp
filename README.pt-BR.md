@@ -73,6 +73,10 @@ para *The Legend of Zelda: Link's Awakening*.
   (placas de qualquer marca, Vulkan). Em placas NVIDIA RTX 40 ou mais novas, o DLSS pode gerá-los: coloque o
   `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja
   [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
+- Upscaling com Intel XeSS no Windows, para muitas placas mais novas de qualquer marca (Vulkan): coloque o `libxess.dll` da
+  Intel (não incluído; é o `bin/libxess.dll` do [XeSS SDK](https://github.com/intel/xess/releases)) ao lado do
+  `lasrecomp.exe`. Ele precisa do [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
+  (x64) da Microsoft, versão 14.40 ou mais nova
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
 - V-Sync (Desligado / Ligado / Rápido, os que a sua placa de vídeo oferece); experimente Ligado se o fps parecer irregular
 - API gráfica (Windows): Vulkan, ou DirectX 12 para placas AMD cujo driver Vulkan trava o jogo (veja

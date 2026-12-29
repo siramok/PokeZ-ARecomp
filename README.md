@@ -67,14 +67,13 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
   NVIDIA's `nvngx_dlss.dll` (not included) next to `lasrecomp.exe` (Linux: see
   [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux)). Optional AMD FSR 4.1.2 on Linux with a user-supplied FidelityFX provider (RDNA4; see
   [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
-- Intel XeSS upscaling on Windows, for many newer cards of any brand (Vulkan): put Intel's `libxess.dll` (not included; it is
-  `bin/libxess.dll` in the [XeSS SDK](https://github.com/intel/xess/releases)) next to `lasrecomp.exe`. It needs Microsoft's
-  [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64), 14.40 or newer
 - Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of
   card, Vulkan). On NVIDIA RTX 40 cards and newer, DLSS can make them: put NVIDIA's `nvngx_dlssg.dll` (not included) next
   to `lasrecomp.exe` (Linux: see [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
+- Intel XeSS upscaling on Windows, for many newer cards of any brand (Vulkan): put Intel's `libxess.dll` (not included; it is
+  `bin/libxess.dll` in the [XeSS SDK](https://github.com/intel/xess/releases)) next to `lasrecomp.exe`. It needs Microsoft's
+  [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64), 14.40 or newer
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
-- V-Sync (Off / On / Fast, those your graphics card offers); try On if the frame rate looks uneven
 - Graphics API (Windows): Vulkan, or DirectX 12 for AMD cards whose Vulkan driver crashes the game (see
   [DirectX 12](#directx-12))
 

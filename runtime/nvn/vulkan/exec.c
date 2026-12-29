@@ -2728,6 +2728,7 @@ typedef struct Prog {
     uint8_t twin_kind;          // (a twin) which: TWIN_LIGHT's textures past fi's own are lit_view's
     int contact_mask;           // (the lighting) its fragment texture that is the game's half-size sun shadow mask; -1: not found
     bool refl_part;             // (the lighting) its twin knows its reflections (refl_patch)
+    bool sky_none;              // not the sky with the clouds (sky_draw)
     bool refl_albedo;           // ... and the G-buffer's albedo, for the wide AO's bounces (later_)
     bool sky_none;              // not the sky with the clouds (sky_draw)
     void *mv_prev;              // (render thread) the program whose vertex set holds last frame's buffers (objmv_prev), a Prog; mostly this one
@@ -4233,11 +4234,6 @@ static uint32_t mv_part(uint32_t n, float f) {
     long v = lroundf((float)n * f);
     return f >= 1 ? n : v < 1 ? 1 : (uint32_t)v;
 }
-// The scene's part of n texels of b, drawn at scale sc of al: rounded once, as its viewport is scaled. Rounded twice it could be a
-// column or a row more, which nothing is drawn on
-static uint32_t scene_extent(uint32_t n, const TexBackend *b, float sc, float al, float part) {
-    return mv_part(n, b->scalable && al > 0 ? sc / al * part : part);
-}
 // ---- temporal anti-aliasing, AMD FSR 2 (fsr2_copy below): this frame's jitter, in the scene's pixels, while FSR 2
 // resolved the frame before (a frame it doesn't resolve is never shown jittered: at most the first one)
 static float fsr2_jx, fsr2_jy;
@@ -4414,7 +4410,7 @@ float vk_taa_render_share(void) {
     upscalers_idle();
     const float k = taa_share_wanted();
     const uint64_t at = fsr2_ok_frame == ~0ull ? ~0ull : tiny_frame != ~0ull && tiny_frame > fsr2_ok_frame ? tiny_frame : fsr2_ok_frame;
-    return at == ~0ull || at + 30 < vk_frame_counter() || mv_stretched || xess_waiting() ? 1 : k;
+    return xess_waiting() || at == ~0ull || at + 30 < vk_frame_counter() || mv_stretched ? 1 : k;
 }
 static void fsr2_frame_jitter(void) {
     uint64_t f = vk_frame_counter();
@@ -4427,7 +4423,9 @@ static void fsr2_frame_jitter(void) {
     void renderer_get_scale(float *sx, float *sy);
     float rx, ry;
     renderer_get_scale(&rx, &ry);
-    fsr2_scene_w = scene_extent(db->width, db, rx, db->ax, mv_fx), fsr2_scene_h = scene_extent(db->height, db, ry, db->ay, mv_fy);
+    fsr2_scene_w = (uint32_t)content_extent((int)db->width, db->scalable, rx, db->ax);
+    fsr2_scene_h = (uint32_t)content_extent((int)db->height, db->scalable, ry, db->ay);
+    fsr2_scene_w = mv_part(fsr2_scene_w, mv_fx), fsr2_scene_h = mv_part(fsr2_scene_h, mv_fy);
     static uint32_t index;
     vk_fsr2_jitter(index++, fsr2_scene_w, mv_part(db->width, mv_fx), &fsr2_jx, &fsr2_jy);
     // The jitter in (0, 1) pixel, not (-0.5, 0.5): the same sample positions over the sequence, but never changing
@@ -8307,7 +8305,7 @@ static VkImageView contact_view;  // (contact_before_lighting: this lighting's c
 // What the lighting's twin reads besides the game's textures (lit_twin): the contact shadows, GTAO's image, how sure the
 // screen's reflections are, the half-size depths; and a row of numbers for each (lit_inputs), in the scale table's rows
 // after those of the game's textures
-enum { TWIN_NONE, TWIN_LIGHT, TWIN_SUN, TWIN_FLAT, TWIN_SKY };
+enum { TWIN_NONE, TWIN_LIGHT, TWIN_SUN, TWIN_SKY, TWIN_FLAT };
 #define LIT_TEX 4
 static VkImageView lit_view[LIT_TEX];
 static float lit_row[LIT_TEX][4];
@@ -11034,8 +11032,8 @@ static void draw_(CmdRec *r, bool indexed) {
             // message for a new one filled the window's shape, squeezed at 4:3. Nor is a menu's picture of the player, nor a
             // glyph cache with larger letters: text left its place in windows that aren't 16:9)
             NvnTexture *t = hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]);
-            const TexBackend *tb = t ? (const TexBackend *)t->backend : NULL;
-            if (tb && (tb->hd || tb->portrait || tb->kept || tb->text_k)) continue;
+            if (t && t->backend && (((TexBackend *)t->backend)->hd || ((TexBackend *)t->backend)->portrait || ((TexBackend *)t->backend)->kept ||
+                                    ((TexBackend *)t->backend)->text_k)) continue;
             if (i == 0) scaled0 = true;
             if (tex_wh[1][i][0] == st.rt.color[0]->width && tex_wh[1][i][1] == st.rt.color[0]->height) reads_scene = true;
         }
@@ -13410,7 +13408,7 @@ static bool fsr2_copy(Prog *pr) {
     static int whole;
     bool jittered = fsr2_jit_frame == f && (fsr2_jx != 0 || fsr2_jy != 0);
     if (only) {
-    } else if (small) whole = 0;
+    } else if (w < ow || h < oh) whole = 0;
     else if (whole < 2 && !jittered && taa_share_wanted() < 1) {
         whole++, fsr2_ok_frame = f;
         return false;
@@ -14848,6 +14846,8 @@ static bool refl_patch(ShaderInfo *fi, char **src) {
 // visibility says (Jimenez 2016), against the cone a surface this rough mirrors around R - how much of the second lies in
 // the first (two caps' overlap: Oat & Sander 2007), next to the same with nothing in the way. The AO multiplies the whole
 // lit image later (gtao_apply_pending): that part is left to it, so a reflection is never brighter than without this.
+// later_: what it multiplies by there - the AO itself, or with the wide one's bounces (row 1's w: 2) gtao_wapply.frag's,
+// for the albedo's brightest colour.
 // Every pixel of the screen pays for this, on a Steam Deck once a quarter of the lighting. So: one gather of the four
 // half-size texels around it, and where the AO is above 0.8202 in all of them - most of the screen -, that was it: from
 // there on the later multiplication takes more than this would, whatever the cones say, and the result is 1 (with bounces from 0.952 on,
@@ -15298,6 +15298,87 @@ static void sun_blur_pending(void) {
     post_pass(cb, "sun_blur.frag", (VkImageView[]){post_view(tmp), soft.depth}, 2, tb, NULL, false);
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;
+}
+
+// ---- detailed clouds: the sky's twin (sky_twin)
+// Pokémon Z-A's clouds are part of the sky's own shader: one flat layer, its shapes from a 512x512 texture and what breaks
+// their edges up from a 1024x1024 one, whose three noises slide past each other. At 4K a texel of the shapes is about 30
+// pixels wide and one of the noise 7, blended in straight lines. The twin reads both with a cubic filter, and adds finer
+// steps of the game's own noise to them. Everything else is the game's: how much cloud, its colours, the hour, the weather.
+static const char sky_glsl[] =
+    "\nvec4 cloud_w(float x) { float a = x * x, b = a * x; return vec4(1.0f - 3.0f * x + 3.0f * a - b, 4.0f - 6.0f * a + 3.0f * b, 1.0f + 3.0f * x + 3.0f * a - 3.0f * b, b) / 6.0f; }\n"
+    "vec4 cloud_read(sampler2D s, vec2 uv) {\n"  // (a cubic B-spline from four blended reads)
+    "  vec2 n = vec2(textureSize(s, 0)), q = uv * n - 0.5f, f = fract(q);\n"
+    "  q -= f;\n"
+    "  vec4 x = cloud_w(f.x), y = cloud_w(f.y), k = vec4(x.xz + x.yw, y.xz + y.yw);\n"
+    "  vec4 o = (q.xxyy + vec4(-0.5f, 1.5f, -0.5f, 1.5f) + vec4(x.yw, y.yw) / k) / n.xxyy;\n"
+    "  float u = k.x / (k.x + k.y), v = k.z / (k.z + k.w);\n"
+    "  return mix(mix(textureLod(s, o.yw, 0.0f), textureLod(s, o.xw, 0.0f), u), mix(textureLod(s, o.yz, 0.0f), textureLod(s, o.xz, 0.0f), u), v);\n"
+    "}\n"
+    // the noise 4 and 12 times finer, around its mean; with its smaller levels, so that nothing flickers towards the horizon
+    "vec3 cloud_fine(sampler2D s, vec2 uv) {\n"
+    "  vec2 x = dFdx(uv), y = dFdy(uv);\n"
+    "  return (textureGrad(s, uv * 4.03f + 0.31f, x * 4.03f, y * 4.03f).yzx - vec3(0.578f, 0.581f, 0.6f)) * 0.42f\n"
+    "       + (textureGrad(s, uv * 11.7f + 0.73f, x * 11.7f, y * 11.7f).zxy - vec3(0.581f, 0.6f, 0.578f)) * 0.22f;\n"
+    "}\n"
+    "vec3 cloud_add;\n";
+
+// The reads of the shapes and of the three noises, each a block of its own:
+//     { vec4 t = textureLod(t<n>, uvs(vec2(as_f(r<u>), as_f(r<v>)), ...), 0.0f);
+//       r<d> = as_u(t[<component>]);
+// The noises are three in a row from one texture, its components 0, 1 and 2; the shapes are the read before them.
+static bool sky_patch(char **src) {
+    static const char rd[] = "{ vec4 t = textureLod(t";
+    struct { char *at; int tex, comp; } r[4] = {0};
+    char *p = *src;
+    int n = 0;
+    while ((p = strstr(p, rd))) {
+        char *nl = strchr(p, '\n');
+        int t, u, v, d, c;
+        if (sscanf(p, "{ vec4 t = textureLod(t%d, uvs(vec2(as_f(r%d), as_f(r%d)),", &t, &u, &v) == 3 && nl && sscanf(nl, " r%d = as_u(t[%d]);", &d, &c) == 2) {
+            if (n == 4) memmove(r, r + 1, 3 * sizeof *r), n = 3;
+            r[n].at = p, r[n].tex = t, r[n].comp = c, n++;
+            if (n == 4 && !r[0].comp && !r[1].comp && r[2].comp == 1 && r[3].comp == 2 && r[1].tex == r[2].tex && r[1].tex == r[3].tex && r[0].tex != r[1].tex) break;
+        } else n = 0;
+        p += sizeof rd - 1;
+    }
+    if (!p) return false;
+    size_t at[4];
+    for (int i = 0; i < 4; i++) at[i] = (size_t)(r[i].at - *src);
+    char *s = *src;
+    for (int i = 3; i >= 0; i--) {  // (from the last on: the places before it stay)
+        char *b = s + at[i], *uv = strstr(b, "uvs("), *e = strstr(b, ", 0.0f);"), *nl = strchr(b, '\n');
+        if (!uv || !e || !nl || e > nl || uv > e || e - uv > 200) { *src = s; return false; }
+        char line[700];
+        int k = snprintf(line, sizeof line, "{ vec2 p_ = %.*s; vec4 t = cloud_read(t%d, p_);", (int)(e - uv), uv, r[i].tex);
+        if (i == 1) k += snprintf(line + k, sizeof line - (size_t)k, " cloud_add = cloud_fine(t%d, p_);", r[i].tex);
+        if (i) snprintf(line + k, sizeof line - (size_t)k, " t[%d] = saturate(t[%d] + cloud_add[%d]);", i - 1, i - 1, i - 1);
+        s = splice(s, b, (size_t)(nl - b), line);
+    }
+    *src = splice(s, strstr(s, "\nvoid main"), 0, sky_glsl);
+    return true;
+}
+
+// The draw of the sky, with its twin ready: the twin's program, or NULL
+static int sky_known;  // (has the sky been one sky_twin can change: 1 yes, -1 not, 0 none seen yet)
+int vk_clouds_known(void) { return sky_known; }  // (F1)
+static Prog *sky_draw(Prog *pr) {
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("LARECOMP_CLOUDS"); env = e ? atoi(e) != 0 : -1; }
+    if (!(env >= 0 ? env : g_settings.detailed_clouds) || pr->sky_none || !pr->fi) return NULL;
+    Prog *t = pr->twin;
+    if (!t) {
+        // (the noises' speeds, 0.00025, 0.0005 and 0.00075: no other shader of the game has the three)
+        const char *src = pr->fi->msl;
+        if (!src || !strstr(src, "0x3983126fu") || !strstr(src, "0x3a03126fu") || !strstr(src, "0x3a449ba6u") || !strstr(src, "\nvoid main")) { pr->sky_none = true; return NULL; }
+        char *m = strdup(src);
+        bool ok = m && sky_patch(&m);
+        LOG("[sky] sky fs %016llx: %s\n", (unsigned long long)g_cur_fs_hash, ok ? "detailed clouds" : "not the clouds it expects, left as they are");
+        sky_known = ok ? 1 : sky_known ? sky_known : -1;
+        if (!ok) { free(m); pr->sky_none = true; return NULL; }
+        t = twin_make(pr, TWIN_SKY, m);
+    }
+    return t->twin_kind == TWIN_SKY && atomic_load(&t->state) == 1 && light_alt() ? t : NULL;
 }
 
 // The sun shadow mask of the lighting pr (lit_twin found which texture): one drawn for this scene, half its depth's size;
