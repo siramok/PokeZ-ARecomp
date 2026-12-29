@@ -28,7 +28,7 @@ Limit limit_of(const LimitLook *l) {
     if (l->build > 0.25 && l->longest * l->fps > 1.5) return LIMIT_SHADERS;  // (frames that waited for one, not only builds beside)
     if (l->shown > 0.1 && l->gpu < 0.85) return l->synced ? LIMIT_VSYNC : LIMIT_OUTSIDE;
     // (never 1: the GPU waits for the next submission at each frame's start. A Deck at its limit, the busy street: 0.87..0.92)
-    bool gpu = l->gpu > 0.85, draw = l->draw > 0.85;
+    bool gpu = l->gpu > 0.85, draw = l->draw > 0.8;  // (a fast PC at 720p, the render thread its limit: 0.82..0.92. The Deck's mixed case below: up to 0.79)
     // One power budget for the CPU and the GPU, used up: what one of them saves the other one gets. In the Deck's busy street
     // 75 % of the resolution gave 42 fps for 40. With the GPU busy all the time a lower resolution does help
     // (a GPU busy half the time isn't it, whatever the flag says: 25 % of the resolution gave 44 fps)

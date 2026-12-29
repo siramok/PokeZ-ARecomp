@@ -37,6 +37,8 @@ int main(void) {
         {"a desktop card at its limit", {.fps = 70, .target = 1000, .gpu = .97, .draw = .4, .draws = 2000, .longest = .016}, LIMIT_GPU},
         {"both at their limit", {.fps = 70, .target = 1000, .gpu = .95, .draw = .95, .draws = 2000, .longest = .016}, LIMIT_BOTH},
         {"render thread at its limit", {.fps = 110, .target = 1000, .gpu = .5, .draw = .97, .draws = 3000, .longest = .012}, LIMIT_DRAW},
+        {"720p on a fast PC", {.fps = 215, .target = 1000, .gpu = .32, .draw = .82, .draws = 2000, .longest = .006}, LIMIT_DRAW},
+        {"25 % on a Deck, the busiest look", {.fps = 43.7, .target = 1000, .gpu = .47, .draw = .79, .draws = 1934, .longest = .027, .power = true}, LIMIT_CPU},
         {"nothing of ours busy", {.fps = 90, .target = 1000, .gpu = .5, .draw = .5, .draws = 2000, .longest = .013}, LIMIT_CPU},
         {"no GPU timer", {.fps = 90, .target = 1000, .gpu = -1, .draw = .5, .draws = 2000, .longest = .013}, LIMIT_CPU},
         {"shaders built", {.fps = 20, .target = 60, .gpu = .3, .draw = .9, .build = .5, .draws = 2000, .longest = .2}, LIMIT_SHADERS},
