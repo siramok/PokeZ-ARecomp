@@ -532,8 +532,9 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(blur(i, d), log2(d), still);\n"
                "}\n";
     }
-    // xy: the longest of a.z pixels in a row (a.xy: across, then down), of a picture of b.xy pixels: a tile's. z: how far the
-    // others are from it, at most (a.w 1: t0 has such a z already)
+    // xy: the longest of a.z pixels in a row (a.xy: across, then down), of a picture of b.xy pixels: a tile's. z: the largest
+    // step from one pixel to the next, the next tile's first one too (a.w 1: t0 has such a z already). The edges of things that
+    // move apart have one; a floor, whose motion changes evenly towards the camera, has none
     if (!strcmp(name, "mblur_tile.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
@@ -544,17 +545,18 @@ static const char *builtin_src(const char *name, int *stage) {
                "  ivec2 dir = ivec2(pc.a.xy), hi = ivec2(pc.b.xy) - 1;\n"
                "  int k = int(pc.a.z);\n"
                "  ivec2 p = ivec2(gl_FragCoord.xy) * (dir * (k - 1) + 1);\n"
-               "  vec2 best = vec2(0.0);\n"
-               "  float far = 0.0;\n"
-               "  for (int i = 0; i < k; i++) {\n"
-               "    vec2 v = texelFetch(t0, min(p + dir * i, hi), 0).xy;\n"
-               "    if (dot(v, v) > dot(best, best)) best = v;\n"
-               "  }\n"
-               "  for (int i = 0; i < k; i++) {\n"
+               "  vec3 u = texelFetch(t0, min(p, hi), 0).xyz;\n"
+               "  vec2 best = u.xy;\n"
+               "  float edge = u.z * pc.a.w;\n"
+               "  for (int i = 1; i <= k; i++) {\n"
                "    vec3 v = texelFetch(t0, min(p + dir * i, hi), 0).xyz;\n"
-               "    far = max(far, distance(v.xy, best) + v.z * pc.a.w);\n"
+               "    edge = max(edge, distance(v.xy, u.xy));\n"
+               "    u = v;\n"
+               "    if (i == k) break;\n"
+               "    edge = max(edge, v.z * pc.a.w);\n"
+               "    if (dot(v.xy, v.xy) > dot(best, best)) best = v.xy;\n"
                "  }\n"
-               "  o = vec4(best, far, 0.0);\n"
+               "  o = vec4(best, edge, 0.0);\n"
                "}\n";
     }
     // ... and of the 3 x 3 tiles, a corner's only if it runs towards this one (Guertin, McGuire and Nowrouzezahrai 2014).
@@ -568,20 +570,17 @@ static const char *builtin_src(const char *name, int *stage) {
                "void main() {\n"
                "  ivec2 p = ivec2(gl_FragCoord.xy), hi = ivec2(pc.a.xy) - 1;\n"
                "  vec2 best = vec2(0.0);\n"
-               "  float far = 0.0;\n"
+               "  float edge = 0.0;\n"
                "  for (int y = -1; y <= 1; y++)\n"
                "    for (int x = -1; x <= 1; x++) {\n"
                "      ivec2 n = p + ivec2(x, y);\n"
                "      if (any(lessThan(n, ivec2(0))) || any(greaterThan(n, hi))) continue;\n"
-               "      vec2 v = texelFetch(t0, n, 0).xy;\n"
+               "      vec3 v = texelFetch(t0, n, 0).xyz;\n"
+               "      edge = max(edge, v.z);\n"
                "      if (x * y != 0 && v.x * v.y * float(x * y) <= 0.0) continue;\n"
-               "      if (dot(v, v) > dot(best, best)) best = v;\n"
+               "      if (dot(v.xy, v.xy) > dot(best, best)) best = v.xy;\n"
                "    }\n"
-               "  for (int i = 0; i < 9; i++) {\n"
-               "    vec3 v = texelFetch(t0, clamp(p + ivec2(i % 3, i / 3) - 1, ivec2(0), hi), 0).xyz;\n"
-               "    far = max(far, distance(v.xy, best) + v.z);\n"
-               "  }\n"
-               "  o = vec4(best, far, 0.0);\n"
+               "  o = vec4(best, edge, 0.0);\n"
                "}\n";
     }
     // Is there anything to blur? t0: the longest of each row of tiles, a.y rows. The one pixel is the command that draws the
@@ -615,7 +614,7 @@ static const char *builtin_src(const char *name, int *stage) {
     // No noise, or the edges are dotted: along the motion every pixel counts, and once. A sample lies between two of them and
     // reads both, by their weights (w: the last one's is a part). Only a blur longer than all samples reach (wide > 1) has gaps
     // between them, and noise in these.
-    // Where all that is near moves alike (walls, the distance), a plain blur. Else, at each moment the picture is open: is there
+    // Where nothing near has an edge in its motion (walls, floors, the distance), a plain blur along the pixel's own. Else, at each moment the picture is open: is there
     // something in front, on the longest motion around (m), that comes by here then? Then its colour, else what the pixel itself
     // passes on its own way - but not what stands still in front of that (the character): such a sample is left out
 #define MBLUR_COMMON \
@@ -632,7 +631,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float l = length(b), c = dot(b, u) / max(l, 1e-4);\n" \
                "  return clamp(l - d + 1.0, 0.0, 1.0) * clamp(2.0 * l, 0.0, 1.0) * c * c;\n" \
                "}\n" \
-               "vec3 longest(vec2 p) {\n"  /* blended between tiles: no borders; -v is the same blur as v. z: how far apart they are */ \
+               "vec3 longest(vec2 p) {\n"  /* blended between tiles: no borders; -v is the same blur as v. z: the largest step around */ \
                "  vec2 t = (p * pc.to.xy + pc.to.zw) / pc.sz.z - 0.5, f = fract(t), r = vec2(0.0), m = vec2(0.0);\n" \
                "  ivec2 hi = (ivec2(pc.lim.xy) - 1) / int(pc.sz.z);\n" \
                "  vec3 v[4];\n" \
@@ -640,30 +639,35 @@ static const char *builtin_src(const char *name, int *stage) {
                "    v[i] = texelFetch(til, clamp(ivec2(floor(t)) + ivec2(i & 1, i >> 1), ivec2(0), hi), 0).xyz;\n" \
                "    if (dot(v[i].xy, v[i].xy) > dot(r, r)) r = v[i].xy;\n" \
                "  }\n" \
-               "  float far = 0.0;\n" \
+               "  float edge = 0.0;\n" \
                "  for (int i = 0; i < 4; i++) {\n" \
                "    vec2 g = mix(1.0 - f, f, vec2(i & 1, i >> 1)), w = dot(v[i].xy, r) < 0.0 ? -v[i].xy : v[i].xy;\n" \
                "    m += w * g.x * g.y;\n" \
-               "    far = max(far, distance(w, r) + v[i].z);\n" \
+               "    edge = max(edge, v[i].z);\n" \
                "  }\n" \
-               "  return vec3(m, far);\n" \
+               "  return vec3(m, edge);\n" \
                "}\n" \
-               "bool alike(vec3 m) { return m.z < 0.5 + 0.05 * length(m.xy); }\n"  /* all that is near has this blur */
+               "bool alike(vec2 p) {\n"  /* nothing near moves apart from what is next to it: the same four tiles' z, in one read */ \
+               "  vec2 t = (p * pc.to.xy + pc.to.zw) / pc.sz.z, n = floor((pc.lim.xy - 1.0) / pc.sz.z) + 1.0;\n" \
+               "  return all(lessThan(textureGather(til, clamp(t, vec2(1.0), n - 1.0) / vec2(textureSize(til, 0)), 2), vec4(0.25)));\n" \
+               "}\n"
     if (!strcmp(name, "mblur.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n" MBLUR_COMMON
                "void main() {\n"
                "  vec2 p = gl_FragCoord.xy;\n"
-               "  vec3 m = longest(p);\n"
+               "  bool plain = alike(p);\n"
+               "  vec4 c = at(p);\n"
+               "  vec3 m = plain ? c.xyz : longest(p);\n"
                "  float lm = max(abs(m.x), abs(m.y));\n"
-               "  if (lm < 0.5) discard;\n"
+               "  if (lm < (plain ? 0.25 : 0.5)) discard;\n"
                "  vec4 pic = textureLod(col, p * pc.sz.xy, 0.0);\n"
                "  float wide = max(lm / (2.0 * pc.sz.w), 1.0), l = lm / wide, j = (fract(ign(p) + pc.prm.y) - 0.5) * pc.prm.x * 2.0 * (wide - 1.0);\n"
                "  int n = int(ceil(l * 0.5 - 0.25));\n"
                "  vec2 u = m.xy / lm;\n"
                "  vec3 cc = pic.rgb * pic.rgb, sum = cc;\n"
                "  float all = 1.0;\n"
-               "  if (alike(m)) {\n"
+               "  if (plain) {\n"
                "    for (int i = 0; i < n; i++) {\n"
                "      vec2 w = clamp(l - float(2 * i) - vec2(0.5, 1.5), 0.0, 1.0);\n"
                "      float k = w.x + w.y, x = (float(2 * i) + 1.0 + w.y / max(k, 1e-4)) * wide;\n"
@@ -673,7 +677,6 @@ static const char *builtin_src(const char *name, int *stage) {
                "    o = vec4(sqrt(sum / all), pic.a);\n"
                "    return;\n"
                "  }\n"
-               "  vec4 c = at(p);\n"
                "  if (dot(c.xy, u) < 0.0) c.xy = -c.xy;\n"
                "  float lc = length(c.xy), lu = length(u), moved = 0.0;\n"
                "  bool own = lc >= 0.25, same = own && distance(c.xy, m.xy) < 0.5;\n"
@@ -708,7 +711,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "  vec4 c = at(p), pic = textureLod(col, p * pc.sz.xy, 0.0);\n"
                "  vec2 v = pc.prm.w < 1.5 ? m.xy : c.xy;\n"
                "  vec3 s = vec3(length(v), abs(v)) * pc.to.x * vec3(0.05);\n"
-               "  if (pc.prm.w > 2.5) s = vec3(pc.prm.w > 3.5 ? float(!alike(m)) : c.w, 0.0, 0.0);\n"
+               "  if (pc.prm.w > 2.5) s = vec3(pc.prm.w > 3.5 ? float(!alike(p)) : c.w, 0.0, 0.0);\n"
                "  o = vec4(mix(pic.rgb, s, 0.7), pic.a);\n"
                "}\n";
     }
