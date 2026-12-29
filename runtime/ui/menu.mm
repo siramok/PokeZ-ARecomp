@@ -1998,7 +1998,6 @@ static void page_display(bool in_game, bool la) {
     rows_frame_gen(in_game, la);
     row_reflex(in_game, la);
     row_frame_rate(in_game, la);
-    row_background(in_game, la);
     rows_old_frame_rate(in_game, la);
     row_background(in_game, la);
     rows_dynamic(in_game, la);
