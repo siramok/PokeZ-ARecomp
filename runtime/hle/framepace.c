@@ -344,7 +344,7 @@ bool rt_za_script_step(uint64_t *at) {
 }
 static void script_clock(int64_t d, int64_t tick) {
     g_script.at += (uint64_t)d, g_script.acc += d;
-    int target = za_fps_target();
+    int target = pace_mode > 0 ? 1000 : za_fps_target();  // (recording and replaying: by the recorded lengths alone, on any display)
     g_script.due = !target || target <= 60 || g_script.acc + 1000 >= tick;
     if (g_script.due) g_script.acc = g_script.acc > tick ? (g_script.acc - tick) % tick : 0;
 }

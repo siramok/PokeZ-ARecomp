@@ -42,11 +42,12 @@ static void game_ask(Cpu *c, int64_t ns) {  // (the number is made from a copy o
     c->x[0] = P(copy);
     on[2](c);
 }
-static void game_own(Cpu *c) { game_ask(c, table[1].ns); }
-static void game_all(Cpu *c) { game_ask(c, table[0].ns); }
+static void game_own(Cpu *c) { if (c->x[0] != 77) abort(); game_ask(c, table[1].ns); }
+static void game_all(Cpu *c) { if (c->x[0] != 77) abort(); game_ask(c, table[0].ns); }
 static void game_button(Cpu *c) { c->x[0] = 1; }
 static void game_update(Cpu *c) {
     Part *who = (Part *)(uintptr_t)c->x[0];
+    if (c->x[1] != P(ctx)) abort();
     runs++;
     with.kind = 1, with.of = P(who) + C_TIME, with_at = P(&with);
     Cpu script = {0};
@@ -131,6 +132,9 @@ int main(void) {
     presses = false, update(&a, false, 6, 6), runs = 0;
     for (int i = 0; i < 200; i++) update(&a, false, 6, 6);
     check("... until half a second after it", runs > 75 && runs < 90);
+
+    update(&a, true, 6, 6), update(&a, false, 6, 6), runs = 0, now_at -= 6060606, update(&a, false, 6, 6);
+    check("the clock stands: it runs all the same", runs == 1 && got_own == 12);
 
     bool ok = true;
     for (int i = 0; i < 10; i++) part(&many[i], RUNNING);

@@ -585,6 +585,10 @@ int main(int argc, char **argv) {
         uint64_t at;
         for (int i = 0; i < 165; i++) rt_za_action_clock(0), steps += rt_za_script_step(&at);  // (paused: the scripts go on)
         assert(steps >= 59 && steps <= 61);
+        pace_mode = 2, g_settings.fps_target = 0, steps = 0;  // (a replay of 165 fps where 60 is chosen: as it was recorded)
+        for (int i = 0; i < 165; i++) g_rate_dur = 6060606, rt_za_action_clock(6060606), steps += rt_za_script_step(&at);
+        pace_mode = 0;
+        assert(steps >= 59 && steps <= 61);
     }
     printf("ok\n");
     return 0;

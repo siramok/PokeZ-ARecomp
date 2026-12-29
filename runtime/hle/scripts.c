@@ -28,7 +28,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 RT_ON_RESET(scripts_reset) { g_tried = false, g_asked = 0; memset(g_one, 0, sizeof g_one); }
 bool rt_za_script_step(uint64_t *at);  // (framepace.c)
 
-static Script *script_of(uint64_t who, uint64_t at) {  // (else the one unused for the longest time)
+static Script *script_of(uint64_t who) {  // (else the one unused for the longest time)
     Script *o = &g_one[0];
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < 8; i++) {
@@ -36,7 +36,6 @@ static Script *script_of(uint64_t who, uint64_t at) {  // (else the one unused f
         if (g_one[i].seen < o->seen) o = &g_one[i];
     }
     if (o->who != who) memset(o, 0, sizeof *o), o->who = who;
-    o->seen = at;
     pthread_mutex_unlock(&g_lock);
     return o;
 }
@@ -75,7 +74,9 @@ static void scripts_update(Cpu *c) {
     uint64_t who = c->x[0], at;
     bool runs = rt_za_script_step(&at);
     if (AT(uint32_t, who + C_STATE) != RUNNING || AT(uint8_t, who + C_OFF)) { g_update(c); return; }
-    Script *o = script_of(who, at);
+    Script *o = script_of(who);
+    if (o->seen == at) runs = true;  // (the clock stands: never wait for it)
+    o->seen = at;
     uint64_t asked = __atomic_load_n(&g_asked, __ATOMIC_RELAXED);
     if (!runs && !(asked && at - asked < 500000000ull)) {
         owe(c, o->owed);

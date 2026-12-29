@@ -13,4 +13,7 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
                    ['-std=gnu11', '-O1', '-g', '-Iruntime', '-Iruntime/hle', 'tools/test_scripts.c', '-o', str(exe)],
                    cwd=ROOT, check=True)
-    sys.exit(subprocess.run([str(exe)], timeout=60).returncode)
+    # (with the log on it asks for the time once more: the same results)
+    for env in ({}, {'LARECOMP_LOG_SCRIPTS': '1'}):
+        if code := subprocess.run([str(exe)], timeout=60, env=dict(os.environ, **env)).returncode:
+            sys.exit(code)
