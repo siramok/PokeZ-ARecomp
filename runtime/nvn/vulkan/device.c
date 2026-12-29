@@ -2516,15 +2516,18 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         OutScale os;
         output_scale(dw, dh, widescreen_allowed_for(dw, dh), SDL_GetTicksNS() / 1e9, game_ms, win_ms, &os);
         {   // F1 > FSR 2 render resolution: the scene drawn smaller, FSR 2 upscaling it (exec.c vk_taa_render_share)
-            extern float vk_taa_render_share(void);
+            extern void vk_taa_render_share(float *kx, float *ky, float *part);
             extern void renderer_set_present_full(bool on);
-            float k = vk_taa_render_share();
+            float kx, ky, part;
+            vk_taa_render_share(&kx, &ky, &part);
+            const bool small = kx < 1 || ky < 1;
+            if (small) os.sx *= kx, os.sy *= ky;
             // (the textures' mip bias: log2(render / display) - 1, as AMD and NVIDIA advise; Intel wants it without the 1. DLSS gets
             // half a step less, in the range NVIDIA gives for fine patterns that flicker: with the whole one, dark patches came
             // and went on far roofs' tiles while the camera moved)
             extern bool vk_taa_dlss(void), vk_taa_xess(void);
-            if (k < 1) os.sx *= k, os.sy *= k, os.lines *= k * (vk_taa_xess() ? 1 : vk_taa_dlss() ? 0.7071f : 0.5f);
-            renderer_set_present_full(k < 1);
+            if (small || part < 1) os.lines *= ky * part * (vk_taa_xess() ? 1 : vk_taa_dlss() ? 0.7071f : 0.5f);
+            renderer_set_present_full(small);
         }
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
         output_scale_log((unsigned long long)frame, dw, dh, &os);  // (diagnostics: [scale] on a change)
