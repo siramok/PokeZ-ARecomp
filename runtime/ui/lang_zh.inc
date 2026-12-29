@@ -551,6 +551,8 @@
 {"Not available in this game or game version: its shadows are drawn in a way this doesn't know.", "此游戏或游戏版本不可用：无法识别其阴影的绘制方式。"},
 {"Contact shadows", "接触阴影"},
 {"Low", "低"},
+{"Motion blur", "动态模糊"},
+{"Softens fast movement a little, so that turning the camera looks less jerky. The character you follow stays sharp, except for quick arms and legs. What moves slowly stays sharp too, and menus and text are never blurred. Higher settings blur more.\nCPU: low. GPU: low.", "让快速的移动稍微柔和一些，转动镜头时看起来不那么生硬。你操控的角色保持清晰，只有快速摆动的手脚除外。缓慢移动的东西也保持清晰，菜单和文字绝不会模糊。设置越高，模糊越强。\nCPU：低。GPU：低。"},
 {"Sharpening", "锐化"},
 {"Ambient occlusion", "环境光遮蔽"},
 {"Near", "近"},
