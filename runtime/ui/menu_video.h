@@ -463,7 +463,7 @@ static void row_view_distance(bool in_game, bool la) {
         view_distance_set(pct[cur]);
 }
 
-// What the preset sets, in this order. Resolution, upscaling, the frame rate, the textures, Depth of field, Bloom and the
+// What the preset sets, in this order. Resolution, upscaling, the frame rate, the textures, Bloom, Menu & cutscene blur and the
 // looks of taste (Vivid water, Detailed clouds, Sharpening) are the player's own: it leaves them alone.
 struct VideoPreset { int shadows, soft, contact, ao, gi, reflections, depth, caustics, view, detail, people; };
 static const VideoPreset k_presets[] = {
