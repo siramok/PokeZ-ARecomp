@@ -142,6 +142,8 @@ python -I tools/devtools/analysis/cells.py tools/devtools/analysis build/fullcap
 | `LARECOMP_SHADER_IMAGES=0` | Images written by fragment shaders dropped (Z-A's own water reflections). |
 | `LARECOMP_WATER_OWN=1` | Z-A's own water reflections stay under the port's (F1 > Water reflections), so both show. |
 | `LARECOMP_SHADER_QUAD=0` | Derivatives through subgroup ids instead of quad operations. |
+| `LARECOMP_SHARP_TEXT=0..4` | The game's letters: 0 at its own size, 1 to 4 at that many times it (default: 2 above 1080 lines). |
+| `LARECOMP_LOG_SHARP_TEXT=1` | Logs how many letters were made sharp and what they cost a frame. |
 | `LARECOMP_VK_INTEL_RENDER_PASSES=0/1` | Render passes instead of dynamic rendering. |
 | `LARECOMP_POOL_WATCH=<addr>:<len>` | Logs what changes a guest memory range. |
 | `LARECOMP_ARGS_TRACE=<frame>:<lo>:<len>` | Logs changes to indirect draw arguments. Slow. |
