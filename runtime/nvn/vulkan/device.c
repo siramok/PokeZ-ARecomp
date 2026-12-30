@@ -828,6 +828,14 @@ static void create_device(void) {
         ext[n_ext++] = VK_KHR_SHADER_QUAD_CONTROL_EXTENSION_NAME;
         ext[n_ext++] = VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME;
     }
+    // The game draws points with vertex shaders that write no size for them. By VK_KHR_maintenance5 that is one pixel, without
+    // it the size is undefined
+    VkPhysicalDeviceMaintenance5FeaturesKHR m5_feat = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
+    if (v13 && has_ext(ep, ne, VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &m5_feat};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
+        if (m5_feat.maintenance5) ext[n_ext++] = VK_KHR_MAINTENANCE_5_EXTENSION_NAME;
+    }
     VkPhysicalDeviceAddressBindingReportFeaturesEXT ab_feat = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT};
     // Not on AMD GPUs unless asked (LARECOMP_VK_ADDR_REPORT=1): the feature turns on the AMD driver's GPU memory event
     // handler (xgl gpumemory_event_handler.cpp), which takes one device-wide mutex for every GPU memory allocation,
@@ -1134,7 +1142,7 @@ static void create_device(void) {
 #undef VK_WANT12
     }
     VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
-                                            .storageBuffer16BitAccess = VK_TRUE,
+                                            .storageBuffer16BitAccess = have11.storageBuffer16BitAccess,  // (FSR 4 alone needs it)
                                             .variablePointers = g_vk.fsr4 && have11.variablePointers,
                                             .variablePointersStorageBuffer = g_vk.fsr4 && have11.variablePointersStorageBuffer,
                                             .pNext = &f12};
@@ -1145,6 +1153,7 @@ static void create_device(void) {
         qc_feat.shaderQuadControl = VK_TRUE, mr_feat.shaderMaximalReconvergence = VK_TRUE;
         mr_feat.pNext = f.pNext, qc_feat.pNext = &mr_feat, f.pNext = &qc_feat;
     }
+    if (m5_feat.maintenance5) m5_feat.pNext = f.pNext, f.pNext = &m5_feat;
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT placed = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT,
                                                          .memoryMapPlaced = VK_TRUE, .memoryUnmapReserve = g_vk.unmap_reserve,
@@ -1447,8 +1456,18 @@ void vk_pipeline_cache_save(void) {
     pthread_mutex_lock(&lock);
     size_t sz = 0;
     if (vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, NULL) == VK_SUCCESS && sz && sz != pcache_saved) {
-        void *data = malloc(sz);
-        if (vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, data) == VK_SUCCESS && shader_cache_write(PCACHE_FILE, data, sz)) {
+        // (a pipeline built between the two calls makes it larger than asked for, and nothing was saved: room for some,
+        // and asked again)
+        void *data = NULL;
+        VkResult got = VK_INCOMPLETE;
+        for (int i = 0; got == VK_INCOMPLETE && i < 4; i++) {
+            if (i && vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, NULL) != VK_SUCCESS) break;
+            free(data);
+            sz += sz / 16 + (1u << 20);
+            if (!(data = malloc(sz))) break;
+            got = vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, data);
+        }
+        if (data && got == VK_SUCCESS && shader_cache_write(PCACHE_FILE, data, sz)) {
             char tag[512];
             pipeline_cache_tag(tag, sizeof tag);
             if (!shader_cache_tag_ok(PCACHE_TAG, tag)) shader_cache_tag_write(PCACHE_TAG, tag);
@@ -1508,9 +1527,48 @@ int vk_present_runs(bool in_game) {
     return present_pick(offered, vk_fast_waits() ? PM_FIFO : present_want(g_settings.vsync));
 }
 
+// The swapchain's views and our own images beside it (the GPU is done with them)
+static void drop_window_images(void) {
+    for (uint32_t i = 0; i < g_vk.sc_count; i++) {
+        vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
+        if (g_vk.sdr_mem[i]) vmaDestroyImage(g_vk.vma, g_vk.sc_images[i], g_vk.sdr_mem[i]), g_vk.sdr_mem[i] = VK_NULL_HANDLE;
+        if (g_vk.hdr_views[i]) vkDestroyImageView(g_vk.dev, g_vk.hdr_views[i], NULL), g_vk.hdr_views[i] = VK_NULL_HANDLE;
+    }
+    g_vk.sc_count = 0;
+    if (g_vk.hdr_base) {
+        vkDestroyImageView(g_vk.dev, g_vk.hdr_base_view, NULL);
+        vmaDestroyImage(g_vk.vma, g_vk.hdr_base, g_vk.hdr_base_mem);
+        g_vk.hdr_base = VK_NULL_HANDLE;
+    }
+}
+
+// VK_ERROR_SURFACE_LOST_KHR: the window's surface can't be used any more, and no swapchain made on it. The window gets a
+// new one, after everything that belongs to the old one. (Else the picture stood still for good, or the game ended)
+static bool surface_lost;
+static void drop_swapchain(void) {
+    vk_rfx_detach();
+    drop_window_images();
+    if (g_vk.swapchain) vkDestroySwapchainKHR(g_vk.dev, g_vk.swapchain, NULL), g_vk.swapchain = VK_NULL_HANDLE;
+}
+static bool surface_again(void) {
+    drop_swapchain();
+    if (g_vk.surface) vkDestroySurfaceKHR(g_vk.inst, g_vk.surface, NULL), g_vk.surface = VK_NULL_HANDLE;
+    static int n;
+    const bool ok = SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface);
+    if (n++ < 10) LOG("[vk] the window's surface was lost: %s\n", ok ? "made a new one" : SDL_GetError());
+    surface_lost = !ok;  // (tried again at the next frame)
+    return ok;
+}
+
 static void create_swapchain(void) {
     VkSurfaceCapabilitiesKHR caps;
-    VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps));
+    VkResult cr = surface_lost ? VK_ERROR_SURFACE_LOST_KHR : vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps);
+    if (cr == VK_ERROR_SURFACE_LOST_KHR) {
+        if (!surface_again()) return;
+        cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps);
+        if (cr == VK_ERROR_SURFACE_LOST_KHR) { surface_lost = true; return; }  // (the new one too: again at the next frame)
+    }
+    VK_CHECK(cr);
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     VkExtent2D ext = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : (VkExtent2D){(uint32_t)w, (uint32_t)h};
@@ -1556,6 +1614,12 @@ static void create_swapchain(void) {
     if (sr == VK_SUCCESS && g_vk.dozen && ENV("LARECOMP_TEST_DX12_SWAPCHAIN_FAIL"))  // (tests what follows)
         vkDestroySwapchainKHR(g_vk.dev, g_vk.swapchain, NULL), g_vk.swapchain = VK_NULL_HANDLE, sr = VK_ERROR_OUT_OF_HOST_MEMORY;
 #endif
+    if (sr == VK_ERROR_SURFACE_LOST_KHR) {  // (lost since: nothing to draw into until the next frame's try)
+        g_vk.swapchain = old;
+        drop_swapchain();
+        surface_lost = true;
+        return;
+    }
     if (sr != VK_SUCCESS) {
         // (#151, RX 9060 XT on DirectX 12: -1 at the very first swapchain, fifo or mailbox alike - not seen here.) What
         // the surface offers, for the next log; then once more with the plainest request: fifo, the fewest images, no
@@ -1599,16 +1663,7 @@ static void create_swapchain(void) {
     LOG("[vk] swapchain %ux%u, %u images, %s%s\n", ext.width, ext.height, count,
         ci.presentMode < 4 ? modes[ci.presentMode] : "other present mode",
         hdr ? (wf.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? ", HDR10" : ", HDR scRGB") : g_vk.hdr_capable ? " (HDR available)" : "");
-    for (uint32_t i = 0; i < g_vk.sc_count; i++) {
-        vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
-        if (g_vk.sdr_mem[i]) vmaDestroyImage(g_vk.vma, g_vk.sc_images[i], g_vk.sdr_mem[i]), g_vk.sdr_mem[i] = VK_NULL_HANDLE;
-        if (g_vk.hdr_views[i]) vkDestroyImageView(g_vk.dev, g_vk.hdr_views[i], NULL), g_vk.hdr_views[i] = VK_NULL_HANDLE;
-    }
-    if (g_vk.hdr_base) {
-        vkDestroyImageView(g_vk.dev, g_vk.hdr_base_view, NULL);
-        vmaDestroyImage(g_vk.vma, g_vk.hdr_base, g_vk.hdr_base_mem);
-        g_vk.hdr_base = VK_NULL_HANDLE;
-    }
+    drop_window_images();
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
     g_vk.hdr = hdr;
     g_vk.hdr_format = wf.format;
@@ -1760,7 +1815,12 @@ bool vk_frame_begin(const float clear[4]) {
     // on the same swapchain are not allowed at the same time - and it may have asked for a new swapchain
     // (frame generation: its presents come later, from its own thread; acquire_image keeps the two apart)
     if (vk_fg_n() <= 1) WAITING(rec_wait_presents(rec_presents_queued()));
-    if (rec_present_recreate()) recreate_swapchain();
+    static long test_lost = -1;  // LARECOMP_TEST_SURFACE_LOST=<frame>: as if the surface was lost then
+    if (test_lost < 0) test_lost = ENV("LARECOMP_TEST_SURFACE_LOST") ? atol(ENV("LARECOMP_TEST_SURFACE_LOST")) : 0;
+    if (test_lost > 0 && cur_frame.id >= (uint64_t)test_lost) test_lost = 0, surface_lost = true;
+    const int again = rec_present_recreate();
+    if (again == 2) surface_lost = true;
+    if (again || surface_lost) recreate_swapchain();
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) recreate_swapchain();
     else if (g_vk.hdr != (g_vk.hdr_capable && g_settings.hdr && !ENV("LARECOMP_NO_HDR"))) recreate_swapchain();  // (HDR switched)
     else if (present_made != g_settings.vsync) recreate_swapchain();  // (V-Sync switched)
@@ -1776,8 +1836,10 @@ bool vk_frame_begin(const float clear[4]) {
     uint64_t acq0 = plat_now_ns();
     VkResult r = acquire_image();
     if (plat_now_ns() - acq0 > 250000000ull) atomic_fetch_add(&g_window_stalls, 1);  // (vk_window_stalls)
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
+        if (r == VK_ERROR_SURFACE_LOST_KHR) surface_lost = true;
         recreate_swapchain();
+        if (!g_vk.swapchain) return false;
         r = acquire_image();
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { LOG("[vk] acquire failed: %d\n", r); return false; }
