@@ -16888,10 +16888,11 @@ typedef struct { uint32_t off; float w, h, eps, to_prev[16], own; } MoPc;
 static VkDescriptorSetLayout mo_set_layout;
 // The variants are built on threads of their own (a vertex shader's: ~5 ms to translate and compile; a pipeline: 30-45
 // ms on an RTX 4060): until a draw's is ready it keeps the camera's motion, as without these. state: 0 building, 1
-// ready, 2 failed.
-typedef struct { Prog *pr; bool wind; VkShaderModule vs; VkPipelineLayout layout; _Atomic int state; } MoProg;
+// ready, 2 failed. Materials with the same vertex shader share a variant, and their draws its pipelines (same: the entry
+// that is built for this one too, NULL: its own): the street's 31 programs and 46 pipelines are 14 of each.
+typedef struct MoProg { Prog *pr; bool wind; VkShaderModule vs; VkPipelineLayout layout; _Atomic int state; struct MoProg *same; } MoProg;
 static MoProg mo_progs[256];
-typedef struct { Pipe *pp; MoProg *mp; VkPipeline pipe; _Atomic int state; } MoPipe;
+typedef struct MoPipe { Pipe *pp; MoProg *mp; VkPipeline pipe; _Atomic int state; struct MoPipe *same; } MoPipe;
 static MoPipe mo_pipes[1024];
 static int mo_nprogs, mo_npipes;
 static VkShaderModule mo_fs;
@@ -16993,13 +16994,39 @@ static void mo_spawn(void *(*fn)(void *), void *arg) {
     else fn(arg);
 }
 
+// Vertex sets that a pipeline layout made for one takes from the other: the same buffers of the same kinds
+static bool mo_same_set(const Prog *a, const Prog *b) {
+    int i = 0, k = 0;
+    for (;; i++, k++) {
+        while (i < a->nbinds && a->binds[i].set) i++;
+        while (k < b->nbinds && b->binds[k].set) k++;
+        if (i == a->nbinds || k == b->nbinds) return i == a->nbinds && k == b->nbinds;
+        if (a->binds[i].binding != b->binds[k].binding || a->binds[i].type != b->binds[k].type) return false;
+    }
+}
+// (their variants come from the same text; mv_prev: set by the capture)
+static bool mo_same_prog(const Prog *a, const Prog *b) {
+    return a->vi->cbuf_mask == b->vi->cbuf_mask && mo_same_set(a, b) && mo_same_set(a->mv_prev, b->mv_prev) && !strcmp(a->vi->msl, b->vi->msl);
+}
+// What mo_build_pipe leaves of a pipeline's key
+static bool mo_same_key(const PipeKey *a, const PipeKey *b) {
+    return a->attr_mask == b->attr_mask && a->used_streams == b->used_streams && a->topo_class == b->topo_class && a->poly_fill == b->poly_fill &&
+           a->depth_clamp == b->depth_clamp && a->restart == b->restart && !memcmp(a->attr_fmt, b->attr_fmt, sizeof a->attr_fmt) &&
+           !memcmp(a->attr_off, b->attr_off, sizeof a->attr_off) && !memcmp(a->attr_bind, b->attr_bind, sizeof a->attr_bind) &&
+           !memcmp(a->stride, b->stride, sizeof a->stride) && !memcmp(a->divisor, b->divisor, sizeof a->divisor) &&
+           !memcmp(&a->fx, &b->fx, sizeof a->fx);
+}
+
 static MoProg *objmv_prog(Prog *pr, bool wind) {
-    for (int i = 0; i < mo_nprogs; i++) if (mo_progs[i].pr == pr && mo_progs[i].wind == wind) return &mo_progs[i];
+    for (int i = 0; i < mo_nprogs; i++)
+        if (mo_progs[i].pr == pr && mo_progs[i].wind == wind) return mo_progs[i].same ? mo_progs[i].same : &mo_progs[i];
     if (mo_nprogs == 256) return NULL;
     mo_layout_init();
     MoProg *mp = &mo_progs[mo_nprogs++];
-    mp->pr = pr, mp->wind = wind, mp->vs = VK_NULL_HANDLE, mp->layout = VK_NULL_HANDLE;
+    mp->pr = pr, mp->wind = wind, mp->vs = VK_NULL_HANDLE, mp->layout = VK_NULL_HANDLE, mp->same = NULL;
     atomic_store(&mp->state, 0);
+    for (MoProg *o = mo_progs; o < mp; o++)
+        if (!o->same && o->wind == wind && mo_same_prog(o->pr, pr)) return mp->same = o;
     mo_spawn(mo_build_prog, mp);
     return mp;
 }
@@ -17008,43 +17035,57 @@ static MoProg *objmv_prog(Prog *pr, bool wind) {
 static VkPipeline objmv_pipe(MoProg *mp, Pipe *pp) {
     if (atomic_load(&mp->state) != 1) return VK_NULL_HANDLE;
     for (int i = 0; i < mo_npipes; i++)
-        if (mo_pipes[i].pp == pp && mo_pipes[i].mp == mp) return atomic_load(&mo_pipes[i].state) == 1 ? mo_pipes[i].pipe : VK_NULL_HANDLE;
+        if (mo_pipes[i].pp == pp && mo_pipes[i].mp == mp) {
+            MoPipe *e = mo_pipes[i].same ? mo_pipes[i].same : &mo_pipes[i];
+            return atomic_load(&e->state) == 1 ? e->pipe : VK_NULL_HANDLE;
+        }
     if (mo_npipes == 1024) return VK_NULL_HANDLE;
     MoPipe *e = &mo_pipes[mo_npipes++];
-    e->pp = pp, e->mp = mp, e->pipe = VK_NULL_HANDLE;
+    e->pp = pp, e->mp = mp, e->pipe = VK_NULL_HANDLE, e->same = NULL;
     atomic_store(&e->state, 0);
+    for (MoPipe *o = mo_pipes; o < e; o++)
+        if (!o->same && o->mp == mp && mo_same_key(&o->pp->k, &pp->k)) {
+            e->same = o;
+            return atomic_load(&o->state) == 1 ? o->pipe : VK_NULL_HANDLE;
+        }
     mo_spawn(mo_build_pipe, e);
     return VK_NULL_HANDLE;
 }
 
 // A kept draw again, with the state it was drawn with, but for the depth and stencil tests (its pipeline and sets are bound)
-static void mv_draw(VkCommandBuffer cb, const MvDraw *d) {
-    const __typeof__(ss) *q = &d->s;
-    if (g_vk.vids) set_vertex_input(cb, &q->vi);
-    rec_CmdSetDepthTestEnable(cb, VK_FALSE);
-    rec_CmdSetDepthWriteEnable(cb, VK_FALSE);
-    rec_CmdSetDepthCompareOp(cb, q->dop);
-    rec_CmdSetStencilTestEnable(cb, VK_FALSE);
-    for (int fc = 0; fc < 2; fc++) {
-        VkStencilFaceFlags face = fc ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
-        const uint32_t *v = q->sface[fc];
-        rec_CmdSetStencilOp(cb, face, (VkStencilOp)v[0], (VkStencilOp)v[1], (VkStencilOp)v[2], (VkCompareOp)v[3]);
-        rec_CmdSetStencilCompareMask(cb, face, v[4]);
-        rec_CmdSetStencilWriteMask(cb, face, v[5]);
-        rec_CmdSetStencilReference(cb, face, v[6]);
+static bool mv_indexed(const MvDraw *d) { return d->dc.kind == 1 || (d->dc.kind == 2 && d->dc.indexed); }
+// was: the kept draw drawn before it in the same pass, whose states are still set (NULL: none; ours alone draw in there)
+static void mv_draw(VkCommandBuffer cb, const MvDraw *d, const MvDraw *was) {
+    const __typeof__(ss) *q = &d->s, *l = was ? &was->s : NULL;
+    if (g_vk.vids && (!l || memcmp(&q->vi, &l->vi, sizeof q->vi))) set_vertex_input(cb, &q->vi);
+    if (!l) {  // (no depth or stencil test: the values only have to be set)
+        rec_CmdSetDepthTestEnable(cb, VK_FALSE);
+        rec_CmdSetDepthWriteEnable(cb, VK_FALSE);
+        rec_CmdSetDepthCompareOp(cb, q->dop);
+        rec_CmdSetStencilTestEnable(cb, VK_FALSE);
+        for (int fc = 0; fc < 2; fc++) {
+            VkStencilFaceFlags face = fc ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
+            const uint32_t *v = q->sface[fc];
+            rec_CmdSetStencilOp(cb, face, (VkStencilOp)v[0], (VkStencilOp)v[1], (VkStencilOp)v[2], (VkCompareOp)v[3]);
+            rec_CmdSetStencilCompareMask(cb, face, v[4]);
+            rec_CmdSetStencilWriteMask(cb, face, v[5]);
+            rec_CmdSetStencilReference(cb, face, v[6]);
+        }
     }
-    rec_CmdSetBlendConstants(cb, q->bc);
-    rec_CmdSetCullMode(cb, q->cull);
-    rec_CmdSetFrontFace(cb, q->ff);
-    rec_CmdSetPrimitiveTopology(cb, q->topo);
-    rec_CmdSetPrimitiveRestartEnable(cb, q->pre);
-    rec_CmdSetDepthBiasEnable(cb, q->dbe);
-    rec_CmdSetDepthBias(cb, q->db[1], q->db[2], q->db[0]);
-    rec_CmdSetViewport(cb, 0, 1, &q->vp);
-    rec_CmdSetScissor(cb, 0, 1, &q->sc);
-    if (d->dc.kind == 1 || (d->dc.kind == 2 && d->dc.indexed)) rec_CmdBindIndexBuffer(cb, q->ib, q->io, q->it);
-    for (int i = 0; i < 17; i++)
-        if (d->streams & (1u << i)) rec_CmdBindVertexBuffers(cb, (uint32_t)i, 1, &q->vb[i], &q->vo[i]);
+    if (!l || memcmp(q->bc, l->bc, sizeof q->bc)) rec_CmdSetBlendConstants(cb, q->bc);
+    if (!l || q->cull != l->cull) rec_CmdSetCullMode(cb, q->cull);
+    if (!l || q->ff != l->ff) rec_CmdSetFrontFace(cb, q->ff);
+    if (!l || q->topo != l->topo) rec_CmdSetPrimitiveTopology(cb, q->topo);
+    if (!l || q->pre != l->pre) rec_CmdSetPrimitiveRestartEnable(cb, q->pre);
+    if (!l || q->dbe != l->dbe) rec_CmdSetDepthBiasEnable(cb, q->dbe);
+    if (!l || memcmp(q->db, l->db, sizeof q->db)) rec_CmdSetDepthBias(cb, q->db[1], q->db[2], q->db[0]);
+    if (!l || memcmp(&q->vp, &l->vp, sizeof q->vp)) rec_CmdSetViewport(cb, 0, 1, &q->vp);
+    if (!l || memcmp(&q->sc, &l->sc, sizeof q->sc)) rec_CmdSetScissor(cb, 0, 1, &q->sc);
+    if (mv_indexed(d) && (!l || !mv_indexed(was) || q->ib != l->ib || q->io != l->io || q->it != l->it)) rec_CmdBindIndexBuffer(cb, q->ib, q->io, q->it);
+    for (int i = 0; i < 17; i++) {
+        if (!(d->streams & (1u << i)) || (l && (was->streams & (1u << i)) && q->vb[i] == l->vb[i] && q->vo[i] == l->vo[i])) continue;
+        rec_CmdBindVertexBuffers(cb, (uint32_t)i, 1, &q->vb[i], &q->vo[i]);
+    }
     if (d->dc.kind == 2) rec_CmdDrawIndirect(cb, d->dc.buf, d->dc.off, 1, d->dc.a, d->dc.indexed);
     else if (d->dc.kind == 1) rec_CmdDrawIndexed(cb, d->dc.a, d->dc.b, 0, d->dc.d, d->dc.e);
     else rec_CmdDraw(cb, d->dc.a, d->dc.b, d->dc.c, d->dc.e);
@@ -17070,6 +17111,7 @@ static void objmv_plants_into(TexBackend *mvb, uint32_t w, uint32_t h) {
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
                           .colorAttachmentCount = 1, .pColorAttachments = &ca};
     rec_CmdBeginRendering(cb, &ri);
+    const MvDraw *was = NULL;
     for (int k = 0; k < mo.again; k++) {
         MvDraw *d = &mo.d[k];
         MoProg *mp = d->wind ? objmv_prog(d->pr, true) : NULL;
@@ -17079,7 +17121,8 @@ static void objmv_plants_into(TexBackend *mvb, uint32_t w, uint32_t h) {
         mo_sets(cb, mp, d, windows, mo.set2);
         MoPc pc = {.off = d->off, .w = (float)w, .h = (float)h, .eps = mo.eps};
         rec_CmdPushConstants(cb, mp->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-        mv_draw(cb, d);
+        mv_draw(cb, d, was);
+        was = d;
     }
     rec_CmdEndRendering(cb);
     mo.again = 0;
@@ -17125,6 +17168,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
                 VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
                                       .colorAttachmentCount = 1, .pColorAttachments = &ca};
                 rec_CmdBeginRendering(cb, &ri);
+                const MvDraw *was = NULL;
                 for (int k = 0; k < n; k++) {
                     MvDraw *d = &mo.d[k];
                     if (d->wind ? calm && !pass : pass) continue;
@@ -17136,7 +17180,8 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
                     MoPc pc = {.off = d->off, .w = (float)w, .h = (float)h, .eps = eps, .own = pass ? 1.0f : 0.0f};
                     if (pass) memcpy(pc.to_prev, to_prev, sizeof pc.to_prev), plants = true;
                     rec_CmdPushConstants(cb, mp->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-                    mv_draw(cb, d);
+                    mv_draw(cb, d, was);
+                    was = d;
                     mo.replayed++;
                 }
                 rec_CmdEndRendering(cb);
@@ -17352,6 +17397,7 @@ static void fxmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h,
     memcpy(pc.to_prev, to_prev, sizeof pc.to_prev), memcpy(pc.jit, to_prev + 16, sizeof pc.jit);
     int drawn = 0;
     rec_CmdBeginRendering(cb, &ri);
+    const MvDraw *was = NULL;
     for (int k = 0; k < n; k++) {
         MvDraw *d = &fx.d[k];
         FxPipe *e = fx_pipe(d->pr, d->pp);
@@ -17360,7 +17406,8 @@ static void fxmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h,
         VkDescriptorSet sets[3] = {d->sets[0], d->sets[1], set2};
         rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 3, sets, d->ndyn, d->ndyn ? d->dyn : NULL);
         rec_CmdPushConstants(cb, e->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-        mv_draw(cb, d);
+        mv_draw(cb, d, was);
+        was = d;
         drawn++;
     }
     rec_CmdEndRendering(cb);
