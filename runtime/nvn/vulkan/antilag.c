@@ -10,6 +10,7 @@
 
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 #include <vulkan/vulkan.h>
 
 #include "../../platform.h"
@@ -65,9 +66,16 @@ int vk_alag_state(void) {
     return ready ? ALAG_READY : g_vk.dozen ? ALAG_DX12 : g_vk.props.vendorID != 0x1002 ? ALAG_NOT_AMD : layer() ? ALAG_OLD_DRIVER : ALAG_RESTART;
 }
 
+// TEST: LARECOMP_ANTI_LAG_PART=cap: only the frame rate cap moves before the controller read, the driver isn't called (any
+// card); =driver: only the driver's calls, the cap stays in the present
+int vk_alag_part(void) {
+    static int p = -1;
+    if (p < 0) { const char *e = getenv("LARECOMP_ANTI_LAG_PART"); p = !e ? 0 : !strcmp(e, "cap") ? 1 : !strcmp(e, "driver") ? 2 : 0; }
+    return p;
+}
 bool vk_alag_on(void) {
     const char *e = ENV("LARECOMP_ANTI_LAG");
-    return ready && !atomic_load(&quit) && (e ? atoi(e) != 0 : g_settings.anti_lag != 0) && vk_fg_n() <= 1;
+    return (ready || vk_alag_part() == 1) && !atomic_load(&quit) && (e ? atoi(e) != 0 : g_settings.anti_lag != 0) && vk_fg_n() <= 1;
 }
 
 #ifdef VK_AMD_anti_lag
@@ -75,7 +83,7 @@ static void alag_call(VkAntiLagModeAMD mode, VkAntiLagStageAMD stage, uint64_t i
     VkAntiLagPresentationInfoAMD pi = {.sType = VK_STRUCTURE_TYPE_ANTI_LAG_PRESENTATION_INFO_AMD, .stage = stage, .frameIndex = id};
     VkAntiLagDataAMD d = {.sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD, .mode = mode, .maxFPS = 0,
                           .pPresentationInfo = id ? &pi : NULL};
-    update(g_vk.dev, &d);
+    if (vk_alag_part() != 1) update(g_vk.dev, &d);
 }
 #endif
 
@@ -149,8 +157,8 @@ static void *delay_run(void *arg) {
         uint64_t now = plat_now_ns();
         if (now - from < (uint64_t)(vk_delay_every() * 1e9) || !n) continue;
         qsort(v, (size_t)n, sizeof *v, dcmp);
-        LOG("[delay] anti-lag %s: %d frames (%.1f a second), controller to picture %.2f ms (half under %.2f, 99 %% under %.2f), %.2f of it to the present\n",
-            vk_alag_on() ? "on" : "off", n, n / ((now - from) / 1e9), sum / n, v[n / 2], v[n * 99 / 100], cpu / n);
+        LOG("[delay] anti-lag %s%s: %d frames (%.1f a second), controller to picture %.2f ms (half under %.2f, 99 %% under %.2f), %.2f of it to the present\n",
+            vk_alag_on() ? "on" : "off", !vk_alag_on() ? "" : vk_alag_part() == 1 ? " (cap only)" : vk_alag_part() == 2 ? " (driver only)" : "", n, n / ((now - from) / 1e9), sum / n, v[n / 2], v[n * 99 / 100], cpu / n);
         n = 0, sum = cpu = 0, from = now;
     }
     return NULL;

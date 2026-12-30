@@ -488,7 +488,8 @@ uint64_t rt_za_frame_dt(uint64_t real_ns) {
         extern uint64_t vk_rfx_tick(void);
         bool starts = vk_rfx_new_frame();
         if (starts) {
-            bool early = vk_rfx_on() || vk_alag_on();
+            extern int vk_alag_part(void);
+            bool early = vk_rfx_on() || (vk_alag_on() && vk_alag_part() != 2);  // (part: TEST)
             if (early) present_pace_early();
             vk_rfx_frame_start(early);
         }
