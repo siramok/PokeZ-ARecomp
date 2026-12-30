@@ -1039,6 +1039,42 @@ void input_frame(uint64_t frame) {
         b |= e->b;
         for (int a = 0; a < 4; a++) if (e->set >> a & 1) v[a] = e->v[a];
     }
+    static int live = -1;  // TEST BRANCH ONLY: LARECOMP_LIVE=1: "live.txt" in the data folder, taken and deleted: the same
+    if (live < 0) live = getenv("LARECOMP_LIVE") && atoi(getenv("LARECOMP_LIVE"));  // entries, frames counted from now; SHOT
+    if (live) {
+        static struct { uint64_t start, len, b; int32_t v[4]; uint8_t set, shot; } q[256];
+        static int nq;
+        if (frame % 6 == 0) {
+            FILE *f = fopen("live.txt", "rb");
+            if (f) {
+                char t[4096];
+                t[fread(t, 1, sizeof t - 1, f)] = 0;
+                fclose(f);
+                remove("live.txt");
+                nq = 0;
+                for (char *tok = strtok(t, ",\r\n"); tok && nq < 256; tok = strtok(NULL, ",\r\n")) {
+                    unsigned long st = 0, len = 10;
+                    char name[32] = "";
+                    int x = 0, y = 0;
+                    memset(&q[nq], 0, sizeof q[nq]);
+                    if (sscanf(tok, "%lu:ls:%d/%d:%lu", &st, &x, &y, &len) >= 3) q[nq].set = 3, q[nq].v[0] = x, q[nq].v[1] = y;
+                    else if (sscanf(tok, "%lu:rs:%d/%d:%lu", &st, &x, &y, &len) >= 3) q[nq].set = 12, q[nq].v[2] = x, q[nq].v[3] = y;
+                    else if (sscanf(tok, "%lu:%31[A-Z_0-9]:%lu", &st, name, &len) < 2) continue;
+                    else if (!strcmp(name, "SHOT")) q[nq].shot = 1;
+                    else for (int i = 0; i < 16; i++) if (!strcmp(name, input_names[i])) q[nq].b |= 1ull << i;
+                    q[nq].start = frame + 1 + st, q[nq].len = len, nq++;
+                }
+                LOG("[live] frame %llu: %d entries\n", (unsigned long long)frame, nq);
+            }
+        }
+        extern volatile int g_shot_request;
+        for (int i = 0; i < nq; i++) {
+            if (q[i].shot) { if (frame >= q[i].start) g_shot_request = 1, q[i].shot = 0; continue; }
+            if (frame < q[i].start || frame >= q[i].start + q[i].len) continue;
+            b |= q[i].b;
+            for (int k = 0; k < 4; k++) if (q[i].set >> k & 1) v[k] = q[i].v[k];
+        }
+    }
     int32_t lx = v[0], ly = v[1], rx = v[2], ry = v[3];
     {  // test hooks steering the stick (runtime/hle/doorjump.c LARECOMP_DOORJUMP_TEST)
         extern int32_t g_test_lx, g_test_ly;
