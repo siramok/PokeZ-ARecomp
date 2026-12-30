@@ -116,7 +116,7 @@ static bool enter(void) {
     return false;
 }
 static void leave(void) { atomic_fetch_sub(&users, 1); }
-static bool counting(void) { return atomic_load(&open_) || vk_alag_on(); }  // (whether frame ids are counted)
+static bool counting(void) { return atomic_load(&open_) || vk_alag_on() || vk_delay_every() > 0; }  // (whether frame ids are counted)
 
 // ================================================================== device, swapchain
 void vk_rfx_device(uint32_t revision) {
@@ -255,7 +255,7 @@ uint64_t vk_rfx_tick(void) { return atomic_load(&tick); }
 
 void vk_rfx_frame_start(bool cap_waited) {
     bool rfx = enter();
-    if (!rfx && !vk_alag_on()) return;
+    if (!rfx && !counting()) return;
     int m = rfx ? atomic_load(&mode) : 0, w = wanted();
     if (m && w && m != w) {  // (On <-> On + Boost; off needs a new swapchain, vk_rfx_stale)
         tell_mode(w), m = atomic_load(&mode);
@@ -289,9 +289,11 @@ static void mark_once(VkLatencyMarkerNV m, _Atomic uint64_t *last, uint64_t id) 
 }
 void vk_rfx_input(void) {
     static _Atomic uint64_t last;
-    if (!atomic_load(&open_)) return;
+    if (!counting()) return;
     uint64_t id = atomic_load(&tick);
-    if (atomic_load(&last) != id) atomic_store(&input_at[id % 16], plat_now_ns());
+    static _Atomic uint64_t last_in;
+    if (atomic_exchange(&last_in, id) != id) atomic_store(&input_at[id % 16], plat_now_ns());
+    if (!atomic_load(&open_)) return;
     mark_once(VK_LATENCY_MARKER_INPUT_SAMPLE_NV, &last, id);
 }
 uint64_t vk_rfx_input_at(uint64_t id) {

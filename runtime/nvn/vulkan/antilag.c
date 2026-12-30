@@ -117,3 +117,52 @@ void vk_alag_present(uint64_t id) {
 }
 
 void vk_alag_quit(void) { atomic_store(&quit, true); }
+
+// ---- TEST: LARECOMP_DELAY_REPORT=<s>: every <s> seconds, the time from the controller being read to the GPU being done with
+// that frame (its present's submission), on any card. Without the controller's own delay and the display's.
+#include <pthread.h>
+#include "record.h"
+#include "vk_reflex.h"
+float vk_delay_every(void) {
+    static float s = -1;
+    if (s < 0) s = getenv("LARECOMP_DELAY_REPORT") ? (float)atof(getenv("LARECOMP_DELAY_REPORT")) : 0;
+    return s;
+}
+static struct { uint64_t in, at, seq; } dq[64];
+static _Atomic uint64_t dq_w, dq_r;
+static int dcmp(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
+static void *delay_run(void *arg) {
+    (void)arg;
+    static float v[16384];
+    int n = 0;
+    double sum = 0, cpu = 0;
+    uint64_t from = plat_now_ns();
+    for (;;) {
+        uint64_t r = atomic_load(&dq_r);
+        if (r == atomic_load(&dq_w)) { plat_sleep_until_ns(plat_now_ns() + 200000); continue; }
+        VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_vk.timeline, .pValues = &dq[r % 64].seq};
+        if (vkWaitSemaphores(g_vk.dev, &wi, 1000000000ull) == VK_SUCCESS && n < 16384) {
+            uint64_t t = plat_now_ns();
+            v[n] = (float)((t - dq[r % 64].in) / 1e6), sum += v[n++], cpu += (dq[r % 64].at - dq[r % 64].in) / 1e6;
+        }
+        atomic_store(&dq_r, r + 1);
+        uint64_t now = plat_now_ns();
+        if (now - from < (uint64_t)(vk_delay_every() * 1e9) || !n) continue;
+        qsort(v, (size_t)n, sizeof *v, dcmp);
+        LOG("[delay] anti-lag %s: %d frames (%.1f a second), controller to picture %.2f ms (half under %.2f, 99 %% under %.2f), %.2f of it to the present\n",
+            vk_alag_on() ? "on" : "off", n, n / ((now - from) / 1e9), sum / n, v[n / 2], v[n * 99 / 100], cpu / n);
+        n = 0, sum = cpu = 0, from = now;
+    }
+    return NULL;
+}
+void vk_delay_present(uint64_t id) {
+    static uint64_t last;
+    if (vk_delay_every() <= 0 || !id || id == last) return;
+    last = id;
+    uint64_t in = vk_rfx_input_at(id), w = atomic_load(&dq_w);
+    if (!in || w - atomic_load(&dq_r) >= 60) return;
+    static bool made;
+    if (!made) { pthread_t th; made = true; if (!pthread_create(&th, NULL, delay_run, NULL)) pthread_detach(th); }
+    dq[w % 64].in = in, dq[w % 64].at = plat_now_ns(), dq[w % 64].seq = rec_submitted();
+    atomic_store(&dq_w, w + 1);
+}

@@ -643,6 +643,7 @@ VkResult rec_present_on(VkQueue q, const FgPresent *a, bool shared) {
     if (shared) vk_fg_queue_lock();
     uint64_t t0 = NOW();
     rq_watch("vkQueuePresentKHR", a->image);
+    vk_delay_present(a->frame_id);
     if (!a->n) vk_alag_present(a->frame_id);  // (AMD Anti-Lag 2)
     VkResult r = vkQueuePresentKHR(q, &pi);
     rq_watch(NULL, 0);
