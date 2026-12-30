@@ -49,6 +49,11 @@ HLE_FUNC("_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", swk
     char text[96];
     // (research aid) LARECOMP_SWKBD_ANSWER=<text>: answered without the overlay (hidden test runs: the link code)
     const char *answer = getenv("LARECOMP_SWKBD_ANSWER");
+    static char fa[64];  // TEST BRANCH ONLY: LARECOMP_LIVE=1: answer.txt in the data folder goes first (a room's passcode)
+    if (getenv("LARECOMP_LIVE")) {
+        FILE *f = fopen("answer.txt", "rb");
+        if (f) { fa[fread(fa, 1, sizeof fa - 1, f)] = 0; fclose(f); fa[strcspn(fa, "\r\n")] = 0; if (fa[0]) answer = fa; }
+    }
     int ok;
     if (answer) {
         snprintf(text, sizeof text, "%s", answer);
