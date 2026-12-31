@@ -1964,6 +1964,72 @@ static const char *builtin_src(const char *name, int *stage) {
         }
         return src;
     }
+    // ---- the start of the bloom, averaged with the last frames' (exec.c bloom_pending), in two passes.
+    // The first keeps the average: now, taken from where it would be without the jitter, goes into old, taken from where the
+    // camera had the same place a frame ago. Its alpha says how sure it is that a light there blinks with the jitter: up
+    // each time a small light comes back, slowly down otherwise, and the sign says whether it was there last. Something that
+    // is switched on or passes by comes once, a light the jitter hits and misses again and again. The second pass puts the
+    // average over the game's image, and only where it is sure: all else stays as drawn.
+    if (!strcmp(name, "bloom_steady.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D now;\n"  // (the second pass: the average)
+               "layout(set = 0, binding = 1) uniform sampler2D old;\n"
+               "layout(set = 0, binding = 2) uniform sampler2D dep;\n"
+               "layout(push_constant) uniform P { mat4 to_prev; vec4 n; vec4 k; } p;\n"  // (n: its size, the jitter; k: how much of now, the depth's size, the second pass)
+               "layout(location = 0) out vec4 o;\n"
+               "vec3 at(sampler2D s, vec2 q) { return textureLod(s, clamp(q, vec2(0.5), p.n.xy - 0.5) / vec2(textureSize(s, 0)), 0.0).rgb; }\n"
+               "vec4 px(sampler2D s, vec2 q, vec2 n) { return texelFetch(s, ivec2(clamp(q, vec2(0.0), n - 1.0)), 0); }\n"
+               "float lum(vec3 c) { return dot(c, vec3(0.3, 0.5, 0.2)); }\n"
+               "void main() {\n"
+               "  vec2 here = gl_FragCoord.xy, uv = here / p.n.xy;\n"
+               "  float sure = 0.0, d = 1e-7, other = 0.0;\n"
+               "  if (p.k.w > 0.0) {\n"
+               "    for (int i = 0; i < 49; i++) sure = max(sure, abs(px(now, here + vec2(i % 7 - 3, i / 7 - 3), p.n.xy).a));\n"
+               "    o = vec4(px(now, here, p.n.xy).rgb, smoothstep(0.5, 1.0, sure));\n"
+               "    return;\n"
+               "  }\n"
+               "  o = vec4(at(now, here + p.n.zw * p.n.xy), 0.0);\n"
+               // (the nearest of four of the 4x4 pixels it is made of)
+               "  for (int i = 0; i < 4; i++) d = max(d, px(dep, (uv + p.n.zw) * p.k.yz + vec2(i % 2, i / 2) * 2.0 - 1.0, p.k.yz).r);\n"
+               "  vec4 c = p.to_prev * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);\n"
+               "  vec2 was = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * p.n.xy;\n"
+               "  if (p.k.x >= 1.0 || !(c.w > 0.0) || any(lessThan(was, vec2(0.0))) || any(greaterThan(was, p.n.xy))) return;\n"
+               // (its alpha from one pixel, or it would spread and fade with each frame the camera turns; which one goes with the
+               // jitter, so that over the frames it moves as far as the camera did)
+               "  float mark = px(old, was - 0.5 + fract(p.n.zw * p.k.yz), p.n.xy).a, side = mark < 0.0 ? -1.0 : 1.0, last = side;\n"
+               "  vec4 h = vec4(at(old, was), mark);\n"
+               "  sure = abs(mark);\n"
+               "  if (!all(lessThanEqual(abs(h), vec4(65504.0)))) return;\n"
+               "  if (!all(lessThanEqual(abs(o), vec4(65504.0)))) o.rgb = h.rgb;\n"
+               // (most of the surroundings changed, a flash or something large: this frame's own. Beside the brightest of them: a
+               // turning camera spreads a lamp's average a little, far brighter than a dark sky even so)
+               "  vec2 l[9];\n"
+               "  float top = 0.0;\n"
+               "  for (int i = 0; i < 9; i++) {\n"
+               "    vec2 s = 4.0 * vec2(i % 3 - 1, i / 3 - 1);\n"
+               "    l[i] = vec2(lum(at(now, here + p.n.zw * p.n.xy + s)), lum(at(old, was + s)));\n"
+               "    top = max(top, max(l[i].x, l[i].y));\n"
+               "  }\n"
+               "  for (int i = 0; i < 9; i++) other += abs(l[i].x - l[i].y) > max(0.3 * max(l[i].x, l[i].y), 0.05 * top) + 0.005 ? 1.0 / 9.0 : 0.0;\n"
+               "  other = smoothstep(0.5, 0.9, other);\n"
+               "  float a = lum(o.rgb), b = lum(h.rgb);\n"
+               // (here or gone, beside the brightest around: the jitter also moves the edges of lights that are always there. And
+               // small: a larger one that comes and goes does so by itself)
+               "  float most = 0.0, lit = 0.0;\n"
+               "  top = 0.0;\n"
+               "  for (int i = 0; i < 25; i++) {\n"
+               "    vec2 s = vec2(i % 5 - 2, i / 5 - 2);\n"
+               "    float v = lum(px(now, here + s, p.n.xy).rgb);\n"
+               "    most = max(most, v);\n"
+               "    if (max(abs(s.x), abs(s.y)) < 1.5) top = max(top, max(v, lum(px(old, was + s, p.n.xy).rgb)));\n"
+               "  }\n"
+               "  for (int i = 0; i < 25; i++) lit += lum(px(now, here + vec2(i % 5 - 2, i / 5 - 2), p.n.xy).rgb) > 0.5 * most ? 1.0 : 0.0;\n"
+               "  if (abs(a - b) > 0.25 * top + 0.002) side = a > b ? 1.0 : -1.0;\n"
+               "  sure = side > last && lit < 8.5 ? min(sure + 0.4, 1.0) : max(sure - 0.01, 0.0);\n"
+               "  o = vec4(mix(h.rgb, o.rgb, mix(p.k.x, 1.0, other)), side * max(sure * (1.0 - other), 0.001));\n"
+               "}\n";
+    }
     // ---- soft shadows (exec.c sun_blur_pending): t0 the sun shadow mask, t1 the depth, as large or twice as large; sz the
     // part drawn, gap 1 then 2. The mean of 3x3 pixels as far away as this one (the depth is about 1 / the distance)
     if (!strcmp(name, "sun_blur.frag")) {
