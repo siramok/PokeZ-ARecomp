@@ -1,5 +1,5 @@
-// When a spare block of video memory is made and given up (runtime/nvn/vulkan/mem_spare_rules.h):
-//   cc -Iruntime tools/test_mem_spare.c -o /tmp/t && /tmp/t
+// When a spare block of video memory is made and given up (runtime/nvn/vulkan/mem_spare_rules.h).
+// python3 tools/test_mem_spare.py
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
@@ -13,10 +13,10 @@ int main(void) {
     uint64_t d = 0;
     // the city: never a loading screen, a single frame with little in it included
     for (int i = 0; i < 1000; i++) assert(!spare_loading(&s, d += i % 10 ? 1300 : 0));
-    // a loading screen: from its 40th frame on, and over with the first frame of play
+    // a loading screen: from its 40th frame on, until the first 100 frames of play are over
     d += 1300, spare_loading(&s, d);
     for (int i = 1; i <= 100; i++) assert(spare_loading(&s, d += 80) == (i >= SPARE_LOAD_FRAMES));
-    assert(!spare_loading(&s, d += 1300));
+    for (int i = 1; i <= 200; i++) assert(spare_loading(&s, d += 1300) == (i < SPARE_AFTER));
     assert(!spare_loading(&s, d += 80));
 
     // Steam Deck: 6031 MB of budget, 2530 in use
