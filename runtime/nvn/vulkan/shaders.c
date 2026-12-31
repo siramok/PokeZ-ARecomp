@@ -1966,6 +1966,37 @@ static const char *builtin_src(const char *name, int *stage) {
     }
     // ---- soft shadows (exec.c sun_blur_pending): t0 the sun shadow mask, t1 the depth, as large or twice as large; sz the
     // part drawn, gap 1 then 2. The mean of 3x3 pixels as far away as this one (the depth is about 1 / the distance)
+    // The start of the bloom, averaged with the last frames' (exec.c bloom_pending): now, from where it is without the
+    // jitter; old where the camera had the same place a frame ago. Only what is small: where most of the surroundings
+    // changed - a flash, a cut, something passing by - this frame's own, or its glow came late and left a trail.
+    if (!strcmp(name, "bloom_steady.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D now;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D old;\n"
+               "layout(set = 0, binding = 2) uniform sampler2D dep;\n"
+               "layout(push_constant) uniform P { mat4 to_prev; vec4 n; vec4 k; } p;\n"  // (n: its size, the jitter; k: how much of now, the depth's size, copy only)
+               "layout(location = 0) out vec4 o;\n"
+               "vec4 at(sampler2D s, vec2 q) { return textureLod(s, clamp(q, vec2(0.5), p.n.xy - 0.5) / vec2(textureSize(s, 0)), 0.0); }\n"
+               "float lum(vec4 c) { return dot(c.rgb, vec3(0.3, 0.5, 0.2)); }\n"
+               "void main() {\n"
+               "  if (p.k.w > 0.0) { o = texelFetch(old, ivec2(gl_FragCoord.xy), 0); return; }\n"
+               "  vec2 uv = gl_FragCoord.xy / p.n.xy, q = gl_FragCoord.xy + p.n.zw * p.n.xy;\n"
+               "  o = at(now, q);\n"
+               "  float d = max(texelFetch(dep, ivec2(clamp(uv + p.n.zw, vec2(0.0), vec2(0.9999)) * p.k.yz), 0).r, 1e-7);\n"
+               "  vec4 c = p.to_prev * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);\n"
+               "  vec2 was = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * p.n.xy;\n"
+               "  if (p.k.x >= 1.0 || !(c.w > 0.0) || any(lessThan(was, vec2(0.0))) || any(greaterThan(was, p.n.xy))) return;\n"
+               "  float other = 0.0;\n"
+               "  for (int i = 0; i < 9; i++) {\n"
+               "    vec2 s = 2.0 * vec2(i % 3 - 1, i / 3 - 1);\n"
+               "    float a = lum(at(now, q + s)), b = lum(at(old, was + s));\n"
+               "    other += abs(a - b) > 0.3 * max(a, b) + 0.005 ? 1.0 / 9.0 : 0.0;\n"
+               "  }\n"
+               "  vec4 h = at(old, was);\n"
+               "  if (all(greaterThanEqual(h, vec4(0.0))) && all(lessThan(h, vec4(65000.0)))) o = mix(h, o, mix(p.k.x, 1.0, smoothstep(0.2, 0.5, other)));\n"
+               "}\n";
+    }
     if (!strcmp(name, "sun_blur.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"

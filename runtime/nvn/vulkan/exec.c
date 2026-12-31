@@ -2200,6 +2200,7 @@ static void depth_layers_drawn(void) {  // (a draw into the pass)
 static bool heap_whole_userptr(void);
 static void gtao_apply_pending(void);
 static void sun_blur_pending(void);
+static void bloom_pending(void);
 static void water_apply_pending(void);
 static void gtao_forget(NvnTexture *t);  // (vk_exec_texture_destroyed: the AO and water passes' saved targets)
 static void planar_replay_pending(void);
@@ -2218,6 +2219,7 @@ static void begin_pass(void) {
     if (in_pass && !st.rt_dirty) return;
     vk_end_pass();
     sun_blur_pending();  // (the sun shadow mask just drawn: soft shadows' noise taken out)
+    bloom_pending();  // (the bloom's first image just drawn: averaged with the last frames')
     planar_replay_pending();  // (the G-buffer pass just ended: its draws again, mirrored - before a submission can come)
     planar_light_pending();   // (the lighting pass just ended: its draw again, on them)
     gtao_apply_pending();  // (the lighting pass just ended: its image times the ambient occlusion)
@@ -10362,10 +10364,12 @@ static Prog *lit_twin(Prog *pr);
 static Prog *sun_draw(Prog *pr);
 static Prog *sky_draw(Prog *pr);
 static void sun_mark(Prog *pr);
+static void bloom_mark(void);
 static bool scene_jitter(float *u, float *v);
 static void gtao_mark(NvnTexture *target);
 static bool gtao_is_lighting(Prog *pr);
 #define GTAO_LIGHTING 0xfe18220311c32b2eull
+#define BLOOM_FIRST 0x0fe1a90f58fa7d37ull
 
 // The draw's depth / stencil test and rasterizer state as Vulkan values (draw_ sets them as dynamic state, or they go
 // into the pipeline key: FixedState)
@@ -10751,6 +10755,7 @@ static void draw_(CmdRec *r, bool indexed) {
     begin_pass();
     nset_views = rec_draws_watched() ? 0 : -1, set_stores = false;
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
+    if (g_cur_fs_hash == BLOOM_FIRST) bloom_mark();
     if (pass_deep) depth_layers_drawn();
     VkCommandBuffer cb = vk_cmd();
 
@@ -13150,9 +13155,9 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F; 11, its march's
 // packed half-size colour + depth: RGBA32F; 12, 23, GTAO's half-size depth: R32F; 21, 22, its AO over the frames: RGBA16F; 13, 14, contact shadows: R8;
-// 17, the wide AO's smaller depths: R32F)
+// 17, the wide AO's smaller depths: R32F; 24, 25, the bloom's start over the frames: RGBA16F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[24];
+    static TexBackend img[26];
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
         vk_views_forget(d);
@@ -15291,6 +15296,58 @@ static void sun_blur_pending(void) {
     post_pass(cb, "sun_blur.frag", (VkImageView[]){post_view(tmp), soft.depth}, 2, tb, NULL, false);
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;
+}
+
+// ---- steady bloom, while DLSS, FSR or XeSS resolves the scene
+// Pokémon Z-A makes its bloom from the picture as it was drawn, before the upscaler averages it: a quarter of the size, each
+// pixel the mean of 4x4 (BLOOM_FIRST), then smaller and smaller. A light no bigger than a pixel - the red lamps on Prism
+// Tower, across the city - is drawn in one frame and missed in the next, as the jitter moves the picture under it, and the
+// whole glow around it went on and off with it. So that first image is averaged with the last frames' (shaders.c
+// bloom_steady.frag), as the upscaler does with the picture itself. LARECOMP_BLOOM_HIST: how much of a frame's own goes in (1: as it was).
+static struct { NvnTexture *to; uint64_t frame; float fx, fy; } bloom;
+static void bloom_mark(void) {
+    NvnTexture *t = st.rt.color[0];
+    const float *vp = st.viewport[0];
+    float u, v;
+    if (!t || !scene_jitter(&u, &v) || mv_frame[0] != fsr2_jit_frame) return;
+    bloom.to = t, bloom.frame = vk_frame_counter();
+    bloom.fx = vp[2] > 0 ? fminf(1, (vp[0] + vp[2]) / (float)t->width) : 1, bloom.fy = vp[3] > 0 ? fminf(1, (vp[1] + vp[3]) / (float)t->height) : 1;
+}
+static void bloom_pending(void) {
+    if (!bloom.to) return;
+    static uint64_t frame = ~0ull;  // (the last one averaged)
+    static uint32_t lw, lh, since;
+    static int cur;
+    static VkImage from;
+    static float share = -1;
+    if (share < 0) share = gtao_env("LARECOMP_BLOOM_HIST", 0.08f);
+    TexBackend *tb = bloom.to->backend, *zb = mv_depth ? mv_depth->backend : NULL;
+    const float fx = bloom.fx, fy = bloom.fy;
+    const uint64_t f = vk_frame_counter();
+    bloom.to = NULL;
+    float ju, jv;
+    if (share >= 1 || bloom.frame != f || frame == f || !tb || !tb->image || !zb || !zb->image || !scene_jitter(&ju, &jv)) return;
+    static const VkComponentMapping id = {0};
+    VkImageView v = vk_image_view(tb, VK_IMAGE_VIEW_TYPE_2D, tb->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+    VkImageView z = vk_image_view(zb, VK_IMAGE_VIEW_TYPE_2D, zb->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+    uint32_t w = (uint32_t)lroundf(content_extent((int)tb->width, tb->scalable, tb->sx, tb->ax) * fx), h = (uint32_t)lroundf(content_extent((int)tb->height, tb->scalable, tb->sy, tb->ay) * fy);
+    if (!v || !z || w < 8 || h < 8) return;
+    TexBackend *old = post_image_f(24 + cur, tb->width, tb->height, VK_FORMAT_R16G16B16A16_SFLOAT), *out = post_image_f(25 - cur, tb->width, tb->height, VK_FORMAT_R16G16B16A16_SFLOAT);
+    bool have = frame + 1 == f && mv_frame[1] + 1 == f && old->image == from && lw == w && lh == h;
+    float pc[32] = {0};
+    reproject(mv_vp[0], have ? mv_vp[1] : mv_vp[0], pc);
+    since = have ? since + 1 : 0;
+    pc[16] = (float)w, pc[17] = (float)h, pc[18] = ju, pc[19] = jv;
+    pc[20] = fmaxf(share, 1 / (float)(since + 1)), pc[21] = (float)fsr2_scene_w, pc[22] = (float)fsr2_scene_h;
+    VkCommandBuffer cb = vk_cmd();
+    post_pc_big = pc;
+    post_area_w = w, post_area_h = h;
+    post_pass(cb, "bloom_steady.frag", (VkImageView[]){v, post_view(old), z}, 3, out, NULL, false);
+    pc[23] = 1;  // (back into the game's image)
+    post_pass(cb, "bloom_steady.frag", (VkImageView[]){v, post_view(out), z}, 3, tb, NULL, false);
+    post_area_w = post_area_h = 0;
+    post_pc_big = NULL;
+    frame = f, lw = w, lh = h, cur = 1 - cur, from = out->image;
 }
 
 // ---- detailed clouds: the sky's twin (sky_twin)
@@ -17627,6 +17684,7 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const TexBackend *tb, f
 static void gtao_forget(NvnTexture *t) {
     if (fx.lit == t) fx.lit = NULL;
     if (gtao.target == t) gtao.target = NULL;
+    if (bloom.to == t) bloom.to = NULL;
     if (soft.mask == t || soft.of == t) soft.mask = soft.of = NULL, soft.depth = VK_NULL_HANDLE;  // (between its draw and the pass' end)
     if (water.target == t || water.depth == t) water.pending = false, water.target = water.depth = NULL;
     if (water_probe_tex == t) water_probe = VK_NULL_HANDLE, water_probe_tex = NULL;
